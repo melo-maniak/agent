@@ -409,7 +409,8 @@ fn model_name(id: &str) -> string {
         if i == from && c >= 97 && c <= 122 { c -= 32; }
         else if c == 45 {
             between := i > from && i + 1 < b.len() && b[i - 1] >= 48 && b[i - 1] <= 57 && b[i + 1] >= 48 && b[i + 1] <= 57;
-            c = if between { 46 } else { 32 };
+            c = 32;
+            if between { c = 46; }
         }
         out.push(c);
     }
@@ -801,7 +802,11 @@ impl Composer {
         }
         // Anything else goes in as its path, written the way Borg's tools want it; Borg opens it himself.
         mut p := []u8();
-        for c in path { p.push(if c == 92 { 47 } else { c }); }
+        for c in path {
+            mut b := c;
+            if b == 92 { b = 47; }
+            p.push(b);
+        }
         if p.len() > 2 && (p[0] == 67 || p[0] == 99) && p[1] == 58 { p = p[2..].to_vec(); }
         self.insert_text(&f"[Attached file: {p.to_text_lossy()}] ");
         app.dirty = true;
@@ -946,7 +951,8 @@ impl Composer {
 
     pub fn prepare(&mut self, w: &ui_window::Window, app: &ui_sessions::Browser, span: i64) -> i64 {
         code := self.runtime.len() > 0;
-        self.side = if code || !app.voice.on { 0 } else { 168 };
+        self.side = 0;
+        if !code && app.voice.on { self.side = 168; }
         width := if self.side > 0 { (span - 64 - 2 * self.side).max(80) } else { (span - 64).max(240) };
         x := (span - width) / 2;
         height := w.height;

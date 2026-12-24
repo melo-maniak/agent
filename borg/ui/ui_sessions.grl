@@ -196,7 +196,7 @@ pub struct Browser {
     catalog_seen: u64 = 0,
     catalog_asked: bool = false,
     pub models_rev: u64 = 0,
-    pub voice: ui_shards::Voice = ui_shards::Voice { .. },
+    pub voice: ui_shards::Voice = ui_shards::voice(),
     pub dict_state: u8 = 0,
     pub dict_enabled: bool = false,
     pub dict_ready: bool = false,

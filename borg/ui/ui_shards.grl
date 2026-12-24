@@ -62,6 +62,8 @@ pub struct Voice {
     raw: []u8 = []
 }
 
+pub fn voice() -> Voice { Voice { .. } }
+
 fn flag(v: &json::Value, key: &str) -> bool {
     Some(x) := v.get(key) else { return false; };
     x.as_bool() ?? false
@@ -81,7 +83,7 @@ impl Voice {
         self.typing = flag(&doc, "typing");
         self.code = flag(&doc, "code");
         talk := member(&doc, "talk");
-        self.talk = if talk == "listening" { TALK_LISTENING } else if talk == "speaking" { TALK_SPEAKING } else { 0 };
+        self.talk = if talk == "listening" { TALK_LISTENING } else if talk == "speaking" { TALK_SPEAKING } else { 0.u8() };
         self.usage = member(&doc, "usage");
         self.raw = raw;
         true
