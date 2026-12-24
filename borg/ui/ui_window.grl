@@ -44,6 +44,9 @@ extern "C" lib "grail_wl" fn gui_wl_focused(w: u64) -> i32;
 @if target.os == .windows {
     extern "C" lib "grail_wl" fn gui_wl_alert(w: u64, title: CPtr, body: CPtr, sound: i32);
     $c struct WinRect { left: i32, top: i32, right: i32, bottom: i32 }
+    extern "C" lib "user32" fn CreateIcon(app: u64, w: i32, h: i32, planes: u8, bits: u8, and_mask: CPtr, xor_mask: CPtr) -> u64;
+    extern "C" lib "user32" fn SendMessageA(hwnd: u64, msg: u32, w: u64, l: u64) -> u64;
+    extern "C" lib "uxtheme" fn SetWindowThemeAttribute(hwnd: u64, kind: i32, options: CPtr, size: u32) -> i32;
     extern "C" lib "user32" fn SetPropA(hwnd: u64, name: CStr, value: u64) -> i32;
     extern "C" lib "user32" fn ShowWindow(hwnd: u64, cmd: i32) -> i32;
     extern "C" lib "user32" fn IsZoomed(hwnd: u64) -> i32;
@@ -741,7 +744,24 @@ impl Window {
             w.symbols = ui_fonts::read(b"C:/Windows/Fonts/seguisym.ttf");
             w.icons = ui_fonts::read(b"C:/Windows/Fonts/SegoeIcons.ttf");
             w.logo_image = w.decode(&(fs::read(&fs::join(&borg_paths::dir_of(&process::executable()), b"borg-logo.png").bytes) ?? []u8()), false);
+            w.bare_title();
             Some(w)
+        }
+    }
+
+    // No logo and no name in the title bar; the taskbar keeps both.
+    fn bare_title(&self) {
+        @if target.os == .windows {
+            unsafe {
+                options := []u8[3, 0, 0, 0, 3, 0, 0, 0];
+                hwnd := gui_wl_surface(self.wl);
+                _ := SetWindowThemeAttribute(hwnd, 1, options.cptr(), 8);
+                // Windows still draws the small icon there: give it an empty one. The taskbar uses the big one.
+                clear := []u8[255; 32];
+                empty := []u8[0; 32];
+                _ := SendMessageA(hwnd, 0x80, 0, CreateIcon(0, 16, 16, 1, 1, clear.cptr(), empty.cptr()));
+                _ := SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x37);
+            }
         }
     }
 

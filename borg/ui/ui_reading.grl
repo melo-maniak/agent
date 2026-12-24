@@ -3010,7 +3010,9 @@ impl Reader {
         // Single continuous transcript pass from y=12..bottom so content runs seamlessly behind the
         // Liquid Glass header lip (visible curved refraction + smooth edge dissolve y=54..72!)
         // while keeping bottom card borders completely unclipped above the composer UI.
-        w.clip_rows(0, bottom.max(1));
+        // Beside the sphere app the text ends at the line under the top bar.
+        lip: i64 = if w.calm { TOP_Y + 1 } else { 0 };
+        w.clip_rows(lip, (bottom - lip).max(1));
         if self.focused_tool == 0 { self.paint_bars(w, left); }
 
         // Pass 1: Track bounded scrollable action boxes (spanning expanded & Pi-stream rows too) & draw subtle Code/Output surfaces

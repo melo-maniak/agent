@@ -100,7 +100,7 @@ pub struct StripHits {
 
 fn draw_status_strip(w: &mut ui_window::Window, app: &ui_sessions::Browser, dock_r: ui_geometry::Rect, pane_open: bool, hits: &mut StripHits) {
     sy := dock_r.y - 10;
-    mut cx := dock_r.x + 12 + (if w.calm { 48.i64() } else { 0.i64() });
+    mut cx := dock_r.x + 12 + (if w.calm { 38.i64() } else { 0.i64() });
     end_x := dock_r.x + dock_r.w - 12;
     (px, py) := w.pointer_pos();
     has_ptr := px > 0.0 && py > 0.0;
@@ -1060,7 +1060,11 @@ impl Composer {
         // The rows above and below the box keep the full width.
         row_r := if self.side > 0 { rect(16, dock_r.y, span - 32, dock_r.h) } else { dock_r };
         mut strip_r := row_r;
-        if self.side > 0 { strip_r.w = draw_voice_strip(w, app, row_r, &mut self.hits) - row_r.x; }
+        if self.side > 0 {
+            // Level with the middle of the 4D shape.
+            strip_r.y -= 5;
+            strip_r.w = draw_voice_strip(w, app, strip_r, &mut self.hits) - row_r.x;
+        }
         draw_status_strip(w, app, strip_r, pane_open, &mut self.hits);
         self.team_rect = self.hits.team;
         has_app_bar := !code && app.first_approval(&app.active).is_some();

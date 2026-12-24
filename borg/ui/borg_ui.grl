@@ -17,6 +17,7 @@ use ui_bg;
 use ui_goal;
 use ui_plan;
 use ui_shards;
+use ui_stats;
 use ui_transcript;
 use ui_team;
 use ui_terminal;
@@ -675,6 +676,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
     mut last_stamp_ns := boot_ns;
     mut update_ready := false;
     mut orb := ui_orb::new();
+    mut stats := ui_stats::new();
     mut voice_ns: u64 = 0;
     mut last_size: u64 = 0;
     mut restore := load_hot_restore();
@@ -969,7 +971,8 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                         if w.calm {
                             step := ui_orb::step(app);
                             w.tell_step(step);
-                            orb.paint(w, step, 44, drafts[draft].hits.popover_y + 9, if width >= 880 { 19.0 } else { 16.0 });
+                            ui_stats::rule(w, drafts[draft].hits.popover_y - 14);
+                            orb.paint(w, step, 35, drafts[draft].hits.popover_y + 8, if width >= 880 { 19.0 } else { 16.0 });
                         }
                     }
                 }
@@ -1010,6 +1013,11 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
 
                 mut right_cursor := width - 16;
                 if w.calm {
+                    ui_stats::rule(w, 54);
+                    stats.poll();
+                    if hdr_r.x + hdr_r.w < width / 2 - 60 {
+                        stats.paint(w, width / 2, 35, app.effective_context_used() / 1000, width >= 780 && hdr_r.x + hdr_r.w < width / 2 - 320);
+                    }
                     draw_small(w);
                     right_cursor = width - 58;
                 }

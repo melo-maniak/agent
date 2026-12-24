@@ -1,0 +1,168 @@
+module ui_stats;
+use ui_geometry;
+use ui_window;
+
+// The PC at a glance, in the middle of the top bar as in the old app (stats_bar.py): CPU, GPU, RAM, tokens, internet.
+@if target.os == .windows {
+    extern "C" lib "kernel32" fn GetSystemTimes(idle: CMutPtr, kernel: CMutPtr, user: CMutPtr) -> i32;
+    extern "C" lib "kernel32" fn GlobalMemoryStatusEx(out: CMutPtr) -> i32;
+    extern "C" lib "iphlpapi" fn GetIfTable(out: CMutPtr, size: CMutPtr, sorted: i32) -> i32;
+    extern "C" lib "pdh" fn PdhOpenQueryA(source: u64, user: u64, query: CMutPtr) -> i32;
+    extern "C" lib "pdh" fn PdhAddEnglishCounterA(query: u64, path: CStr, user: u64, counter: CMutPtr) -> i32;
+    extern "C" lib "pdh" fn PdhCollectQueryData(query: u64) -> i32;
+    extern "C" lib "pdh" fn PdhGetFormattedCounterArrayA(counter: u64, format: u32, size: CMutPtr, count: CMutPtr, out: CMutPtr) -> i32;
+}
+
+const ROW: u64 = 860; // one network adapter in GetIfTable
+const WRAP: u64 = 4294967296;
+
+fn le(b: &[u8], at: u64, n: u64) -> u64 {
+    mut v: u64 = 0;
+    for i in n { v = v | (b[at + i].u64() << (8 * i)); }
+    v
+}
+
+pub struct Stats {
+    last_ns: u64 = 0,
+    cpu: u64 = 0,
+    gpu: u64 = 0,
+    ram: u64 = 0,
+    down: u64 = 0,
+    up: u64 = 0,
+    idle: u64 = 0,
+    total: u64 = 0,
+    query: u64 = 0,
+    counter: u64 = 0,
+    seen: []u64 = []
+}
+
+pub fn new() -> Stats { Stats { .. } }
+
+fn digits(v: u64, n: u64) -> string {
+    mut s := f"{v}";
+    while s.len() < n { s = f"0{s}"; }
+    s
+}
+
+fn speed(bytes: u64) -> string {
+    kb := bytes / 1000;
+    if kb < 10000 { return f"{digits(kb, 4)} KB/s"; }
+    f"{bytes / 1000000}.{bytes / 100000 % 10} MB/s"
+}
+
+impl Stats {
+    // Once a second; costs 2 to 4 ms.
+    pub fn poll(&mut self) {
+        now := ui_window::ticks();
+        gone := now.saturating_sub(self.last_ns);
+        if self.last_ns != 0 && gone < 1_000_000_000 { return; }
+        self.last_ns = now;
+        @if target.os == .windows {
+            unsafe {
+                mut a := []u8[0; 8];
+                mut b := []u8[0; 8];
+                mut c := []u8[0; 8];
+                if GetSystemTimes(a.cptr_mut(), b.cptr_mut(), c.cptr_mut()) != 0 {
+                    idle := le(&a, 0, 8);
+                    total := le(&b, 0, 8) + le(&c, 0, 8); // kernel time includes idle time
+                    span := total.saturating_sub(self.total);
+                    if self.total != 0 && span > 0 { self.cpu = 100 - (idle.saturating_sub(self.idle) * 100 / span).min(100); }
+                    self.idle = idle;
+                    self.total = total;
+                }
+
+                mut m := []u8[0; 64];
+                m[0] = 64;
+                if GlobalMemoryStatusEx(m.cptr_mut()) != 0 { self.ram = le(&m, 4, 4); }
+
+                mut size := []u8[0; 8];
+                _ := GetIfTable(CMutPtr::null(), size.cptr_mut(), 0);
+                mut t := []u8[0; le(&size, 0, 4) + ROW];
+                if GetIfTable(t.cptr_mut(), size.cptr_mut(), 0) == 0 {
+                    n := le(&t, 0, 4).min((t.len() - 4) / ROW);
+                    mut seen := []u64();
+                    mut down: u64 = 0;
+                    mut up: u64 = 0;
+                    same := self.seen.len() == n * 2;
+                    // Windows lists one adapter several times (its filters), so the busiest one counts, not the sum.
+                    for i in n {
+                        at := 4 + i * ROW;
+                        got := le(&t, at + 552, 4);
+                        sent := le(&t, at + 576, 4);
+                        if same && le(&t, at + 516, 4) != 24 {
+                            down = down.max((got + WRAP - self.seen[i * 2]) % WRAP);
+                            up = up.max((sent + WRAP - self.seen[i * 2 + 1]) % WRAP);
+                        }
+                        seen.push(got);
+                        seen.push(sent);
+                    }
+                    ms := (gone / 1000000).max(1);
+                    self.down = down * 1000 / ms;
+                    self.up = up * 1000 / ms;
+                    self.seen = seen;
+                }
+
+                if self.query == 0 {
+                    mut h := []u8[0; 8];
+                    if PdhOpenQueryA(0, 0, h.cptr_mut()) == 0 {
+                        self.query = le(&h, 0, 8);
+                        if PdhAddEnglishCounterA(self.query, b"\\GPU Engine(*engtype_3D)\\Utilization Percentage\0".cstr(), 0, h.cptr_mut()) == 0 { self.counter = le(&h, 0, 8); }
+                    }
+                }
+                if self.counter != 0 && PdhCollectQueryData(self.query) == 0 {
+                    mut len := []u8[0; 8];
+                    mut count := []u8[0; 8];
+                    _ := PdhGetFormattedCounterArrayA(self.counter, 0x2400, len.cptr_mut(), count.cptr_mut(), CMutPtr::null());
+                    mut items := []u8[0; le(&len, 0, 4) + 24];
+                    if PdhGetFormattedCounterArrayA(self.counter, 0x2400, len.cptr_mut(), count.cptr_mut(), items.cptr_mut()) == 0 {
+                        mut sum: u64 = 0;
+                        for i in le(&count, 0, 4) {
+                            // name, status, value in thousandths of a percent
+                            if le(&items, i * 24 + 8, 4) < 2 { sum += le(&items, i * 24 + 16, 8).min(100000); }
+                        }
+                        self.gpu = (sum / 1000).min(100);
+                    }
+                }
+            }
+        }
+    }
+
+    fn part(w: &mut ui_window::Window, x: i64, y: i64, name: &str, v: u64) {
+        w.label(x, y, 40, name, 0xcdd1db, 12.5, 450.0);
+        text := f"{v}%";
+        tw := w.label_width_tabular(&text, 12.5, 650.0) ?? 24;
+        col: u32 = if v >= 90 { 0xff2e63 } else if v >= 75 { 0xff6a3d } else { 0xf0f2f8 };
+        w.label_tabular(x + 66 - tw, y, tw + 4, &text, col, 12.5, 650.0);
+    }
+
+    // The tokens stand exactly in the middle; a small window shows only them.
+    pub fn paint(&self, w: &mut ui_window::Window, mid: i64, y: i64, tokens: u64, all: bool) {
+        k := f"{digits(tokens.min(999), 3)}k";
+        kw := w.label_width_tabular(&k, 13.0, 700.0) ?? 30;
+        tw := w.label_width("tokens", 10.5, 500.0) ?? 34;
+        x := mid - (kw + 4 + tw) / 2;
+        w.label_tabular(x, y, kw + 4, &k, 0xff9f43, 13.0, 700.0);
+        w.label(x + kw + 4, y, tw + 4, "tokens", 0xffaa5a, 10.5, 500.0);
+        if !all { return; }
+        Stats::part(w, mid - 312, y, "CPU", self.cpu);
+        Stats::part(w, mid - 220, y, "GPU", self.gpu);
+        Stats::part(w, mid - 128, y, "RAM", self.ram);
+        d := f"↓ {speed(self.down)}";
+        u := f"↑ {speed(self.up)}";
+        w.label_tabular(mid + 62, y, 100, &d, if self.down > 250000 { 0xff9f43 } else { 0xf0f2f8 }, 12.5, 600.0);
+        w.label_tabular(mid + 164, y, 100, &u, 0xf0f2f8, 12.5, 600.0);
+    }
+}
+
+// A thin grey line over the whole width that fades out at both ends.
+pub fn rule(w: &ui_window::Window, y: i64) {
+    from: i64 = 16;
+    full := w.width - 32;
+    step := (full / 60).max(1);
+    mut x: i64 = 0;
+    while x < full {
+        near := x.min(full - x).f64() / (full.f64() * 0.16);
+        w.fill_alpha(ui_geometry::Rect { x: from + x, y, w: step.min(full - x), h: 1 }, 0xffffff, 0.28 * near.clamp(0.0, 1.0));
+        x += step;
+    }
+}
