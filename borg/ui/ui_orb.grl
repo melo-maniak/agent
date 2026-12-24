@@ -1,5 +1,6 @@
 module ui_orb;
 use borg_proto;
+use net_tunnel;
 use ui_geometry;
 use ui_sessions;
 use ui_shards;
@@ -22,10 +23,16 @@ pub const SPEAK: u64 = 6;
 const TAU: f64 = 6.283185307179586;
 const MORPH_S: f64 = 0.25;
 
+// Borg words, a new one every 20 seconds; none longer than "writing code", so the row keeps its room.
 pub fn name(step: u64) -> string {
-    text := if step == THINK { "thinking" } else if step == READ { "reading" } else if step == CODE { "writing code" }
-    else if step == RUN { "running" } else if step == LISTEN { "listening" } else if step == SPEAK { "speaking" } else { "ready" };
-    text.to_string()
+    if step == READY { return "ready".to_string(); }
+    if step == LISTEN { return "listening".to_string(); }
+    if step == SPEAK { return "borg-talking".to_string(); }
+    words := if step == READ { ["borg-reading", "borgscanning", "borg-seeking", "borg-hunting"] }
+    else if step == CODE { ["borgineering", "borg-coding", "borgcrafting", "borgbuilding"] }
+    else if step == RUN { ["borg-running", "borgomating", "borgerating", "borgizing"] }
+    else { ["borging", "borgulating", "borgifying", "borgstorming"] };
+    words[(net_tunnel::wall_ms() / 20000 % 4).u64()].to_string()
 }
 
 pub fn color(step: u64) -> u32 {
