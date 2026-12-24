@@ -513,7 +513,9 @@ struct HotRestore {
     draft: string = "".to_string(),
     caret: u64 = 0,
     settings_open: bool = false,
-    team_pinned: bool = false
+    team_pinned: bool = false,
+    // Opened on a chat by the sphere app, not restarted after an update.
+    fresh: bool = false
 }
 
 fn restore_file_path() -> string {
@@ -549,6 +551,7 @@ fn load_hot_restore() -> HotRestore {
     if Some(v) := doc.get("draft") { if Some(s) := v.as_str() { out.draft = s.to_string(); } }
     if Some(v) := doc.get("caret") { if Some(n) := v.as_i64() { if n > 0 { out.caret = n.u64(); } } }
     if Some(v) := doc.get("settings_open") { out.settings_open = v.as_bool() ?? false; }
+    if Some(v) := doc.get("fresh") { out.fresh = v.as_bool() ?? false; }
     if Some(v) := doc.get("team_pinned") { out.team_pinned = v.as_bool() ?? false; }
     out
 }
@@ -681,7 +684,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
             if !restore.reading || restore.root_hex.len() == 0 {
                 restore.pending = false;
                 if restore.settings_open { settings.show(app); }
-                app.toast("Borg UI updated");
+                if !restore.fresh { app.toast("Borg UI updated"); }
                 app.dirty = true;
             } else {
                 rb := ui_team::parse_uuid_bytes(&restore.root_hex);
@@ -707,12 +710,12 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     if restore.team_pinned { team_pop.open_pinned(); }
                     if restore.settings_open { settings.show(app); }
                     w.typing(true);
-                    app.toast("Borg UI updated");
+                    if !restore.fresh { app.toast("Borg UI updated"); }
                     app.dirty = true;
                 } else if ui_window::ticks() >= restore.deadline_ns {
                     restore.pending = false;
                     if restore.settings_open { settings.show(app); }
-                    app.toast("Borg UI updated");
+                    if !restore.fresh { app.toast("Borg UI updated"); }
                     app.dirty = true;
                 }
             }
