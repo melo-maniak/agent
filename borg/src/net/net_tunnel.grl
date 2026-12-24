@@ -17,6 +17,7 @@ use ffi_sys;
 use ip;
 use net_http;
 use net_mux;
+use borg_paths;
 use borg_proto;
 
 extern "C" lib "c" as "socket" fn c_socket(domain: i32, kind: i32, proto: i32) -> i32;
@@ -378,7 +379,10 @@ pub fn resolve_host_ip(host: &[u8]) -> ip::Ip? {
     }
     target.append(b":443");
     addrs := resolve(&target, false) ?? return None;
+    // Grail's sockets speak only IPv4 on Windows: an IPv6 address first in the list fails at once ("os error 0").
+    only_v4 := borg_paths::windows() && !has_colon;
     for sa in &addrs {
+        if only_v4 && sa.family != AF_INET { continue; }
         if (sa.family == AF_INET) && (sa.bytes.len() >= 8) {
             bits := (sa.bytes[4].u64() << 24)
                 | (sa.bytes[5].u64() << 16)
