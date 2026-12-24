@@ -25,6 +25,8 @@ pub struct Voice {
     pub code: bool = false,
     pub talk: u8 = 0,
     pub usage: string = "".to_string(),
+    // Claude login in use and its limits: "Cyberchrome 1 · 5-hour 97% · week 57%".
+    pub acct: string = "".to_string(),
     // What he just said, before borgd has it.
     pub said: string = "".to_string(),
     pub sid: string = "".to_string(),
@@ -61,6 +63,7 @@ impl Voice {
         talk := member(&doc, "talk");
         self.talk = if talk == "listening" { TALK_LISTENING } else if talk == "speaking" { TALK_SPEAKING } else if talk == "thinking" { TALK_THINKING } else { 0.u8() };
         self.usage = member(&doc, "usage");
+        self.acct = member(&doc, "acct");
         self.raw = raw;
         true
     }

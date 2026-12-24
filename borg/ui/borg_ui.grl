@@ -1027,10 +1027,24 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     ui_stats::rule(w, 34);
                     stats.poll();
                     if hdr_r.x + hdr_r.w < width / 2 - 60 {
-                        stats.paint(w, width / 2, 21, app.effective_context_used() / 1000, width >= 780 && hdr_r.x + hdr_r.w < width / 2 - 320);
+                        stats.paint(w, width / 2, 21, app.effective_context_used() / 1000, width >= (if app.voice.acct.len() > 0 { 1000.i64() } else { 780.i64() }) && hdr_r.x + hdr_r.w < width / 2 - 320);
                     }
                     draw_small(w);
                     right_cursor = width - 56;
+                    if app.voice.acct.len() > 0 {
+                        // Always the same spot: the left edge is that of the longest numbers, so it never moves.
+                        mut line := app.voice.acct.to_string();
+                        mut room := "";
+                        room = "Cyberchrome 1 · 5-hour 100% · week 100%";
+                        if width < 1080 {
+                            if Some(at) := line.find(" · week") { line = line[..at].to_string(); }
+                            room = "Cyberchrome 1 · 5-hour 100%";
+                        }
+                        aw := w.label_width_tabular(room, 12.5, 600.0) ?? 170;
+                        w.label_tabular(width - 58 - aw, 21, aw + 4, &line, 0x3fd8c8, 12.5, 600.0);
+                        w.describe(.Status, &line, "", false, width - 58 - aw, 6, aw, 20);
+                        right_cursor = width - 66 - aw;
+                    }
                     if bare {
                         // The name of the chat as in the old app: a dot, the word, a line under it.
                         w.pill(rect(18, 13, 7, 7), 0xff9f43, 1.0, 0xff9f43, 1.0, 0, 0.0);
