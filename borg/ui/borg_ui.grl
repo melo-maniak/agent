@@ -217,8 +217,8 @@ fn draw_restart(w: &mut ui_window::Window, right: i64, y: i64, shown: f64) -> ui
     r
 }
 
-// Top left, before the PC info: small and on top of other programs, or back to normal.
-fn small_rect(_width: i64) -> ui_geometry::Rect { rect(14, 0, 34, 33) }
+// Top right: small and on top of other programs, or back to normal.
+fn small_rect(width: i64) -> ui_geometry::Rect { rect(width - 48, 0, 34, 33) }
 
 fn draw_small(w: &mut ui_window::Window) {
     (px, py) := w.pointer_pos();
@@ -233,7 +233,7 @@ fn draw_small(w: &mut ui_window::Window) {
     name := if on { "Back to normal size" } else { "Small, on top of other apps" };
     if heat > 0.01 {
         tw := w.label_width(name, 11.5, 500.0) ?? 60;
-        t := rect(r.x, r.y + 38, tw + 16, 20);
+        t := rect(w.width - tw - 28, r.y + 38, tw + 16, 20);
         w.card(t, 6.0, 3.0, 1.0, 0x1b161b, 0.95 * heat, 0x151116, 0.95 * heat, 0xffffff, 0.16 * heat);
         w.set_text_alpha(heat);
         w.label(t.x + 8, t.y + 14, tw + 4, name, 0xf6ede8, 11.5, 500.0);
@@ -968,7 +968,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 // Beside the sphere app the chat needs no arrow to the session list (Shards has the past chats); only a tool or a helper has a way back.
                 bare := w.calm && !in_tool && !app.focused_subagent;
                 hy: i64 = if w.calm { 0 } else { 12 };
-                hdr_r := if bare { rect(0, 0, 0, 0) } else if w.calm { rect(54, 0, pill_w, 33) } else { rect(16, 12, pill_w, 36) };
+                hdr_r := if bare { rect(0, 0, 0, 0) } else if w.calm { rect(14, 0, pill_w, 33) } else { rect(16, 12, pill_w, 36) };
                 hb: i64 = if w.calm { 21 } else { 35 };
                 hover_hdr := has_ptr && ui_geometry::contains(hdr_r, px.i64(), py.i64());
                 if !bare { w.glass(hdr_r, 16.5, 2.0, ui_glass::pill(), px, py, if hover_hdr { 0.45 } else { 0.0 }); }
@@ -1029,6 +1029,14 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                         stats.paint(w, width / 2, 21, app.effective_context_used() / 1000, width >= 780 && hdr_r.x + hdr_r.w < width / 2 - 320);
                     }
                     draw_small(w);
+                    right_cursor = width - 56;
+                    if bare {
+                        // The name of the chat as in the old app: a dot, the word, a line under it.
+                        w.pill(rect(18, 13, 7, 7), 0xff9f43, 1.0, 0xff9f43, 1.0, 0, 0.0);
+                        nw := w.label_width("Borg", 15.0, 600.0) ?? 34;
+                        w.label(33, 21, nw + 4, "Borg", 0xff9f43, 15.0, 600.0);
+                        w.card(rect(32, 27, nw + 2, 2), 1.0, 2.0, 0.0, 0xff9f43, 0.95, 0xff9f43, 0.95, 0, 0.0);
+                    }
                 }
                 hdr_review_rect = rect(0, 0, 0, 0);
                 hdr_reload_rect = rect(0, 0, 0, 0);

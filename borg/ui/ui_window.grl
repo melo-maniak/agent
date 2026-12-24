@@ -45,6 +45,7 @@ extern "C" lib "grail_wl" fn gui_wl_focused(w: u64) -> i32;
     extern "C" lib "grail_wl" fn gui_wl_alert(w: u64, title: CPtr, body: CPtr, sound: i32);
     $c struct WinRect { left: i32, top: i32, right: i32, bottom: i32 }
     extern "C" lib "user32" fn CreateIcon(app: u64, w: i32, h: i32, planes: u8, bits: u8, and_mask: CPtr, xor_mask: CPtr) -> u64;
+    extern "C" lib "user32" fn GetClassLongPtrA(hwnd: u64, index: i32) -> u64;
     extern "C" lib "user32" fn SendMessageA(hwnd: u64, msg: u32, w: u64, l: u64) -> u64;
     extern "C" lib "uxtheme" fn SetWindowThemeAttribute(hwnd: u64, kind: i32, options: CPtr, size: u32) -> i32;
     extern "C" lib "user32" fn SetPropA(hwnd: u64, name: CStr, value: u64) -> i32;
@@ -756,10 +757,13 @@ impl Window {
                 options := []u8[3, 0, 0, 0, 3, 0, 0, 0];
                 hwnd := gui_wl_surface(self.wl);
                 _ := SetWindowThemeAttribute(hwnd, 1, options.cptr(), 8);
-                // Windows still draws the small icon there: give it an empty one. The taskbar uses the big one.
+                // Windows still draws the small icon there: give it an empty one. The taskbar takes the big one, but only when it is set by hand.
+                real := GetClassLongPtrA(hwnd, -14);
+                _ := SendMessageA(hwnd, 0x80, 1, real);
                 clear := []u8[255; 32];
                 empty := []u8[0; 32];
                 _ := SendMessageA(hwnd, 0x80, 0, CreateIcon(0, 16, 16, 1, 1, clear.cptr(), empty.cptr()));
+                _ := SendMessageA(hwnd, 0x80, 1, real);
                 _ := SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x37);
             }
         }
