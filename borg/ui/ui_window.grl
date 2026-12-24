@@ -726,7 +726,7 @@ impl Window {
     }
 
     // Segoe UI and the CJK faces lack ticks, triangles and diamonds; Segoe UI Symbol has them.
-    fn spare(&self, text: &[u8]) -> &[]u8 {
+    fn spare(&self, text: &[u8]) -> &[u8] {
         if self.symbols.len() > 0 {
             for (_, c) in text.char_indices() {
                 u := c.u32();
