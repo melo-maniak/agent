@@ -78,7 +78,8 @@ if [[ -f $gui_dir/win32/grail_win32.c && -d $grail_dir/graphics ]]; then
         /ShowWindow\(w->hwnd, SW_SHOW\);/ {
             print "    if (!getenv(\"BORG_UI_OPAQUE\")) {"
             print "        SetWindowLongPtrW(w->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(w->hwnd, GWL_EXSTYLE) | WS_EX_LAYERED);"
-            print "        SetLayeredWindowAttributes(w->hwnd, 0, 236, LWA_ALPHA); }"
+            # The sphere app fades it in itself: unseen until then, or it flashes at the wrong place and size.
+            print "        SetLayeredWindowAttributes(w->hwnd, 0, getenv(\"BORG_UI_UNSEEN\") ? 0 : 236, LWA_ALPHA); }"
         }' > "$tmp/grail_win32.c"
     grep -q 'borg.ico' "$tmp/grail_win32.c"
     grep -q 'LWA_ALPHA' "$tmp/grail_win32.c"
