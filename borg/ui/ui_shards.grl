@@ -481,7 +481,7 @@ impl Pane {
         ease := if k < 0.5 { 4.0 * k * k * k } else { 1.0 - back * back * back / 2.0 };
         self.pos = self.slide_from + (to - self.slide_from) * ease;
         width := (w.width * 42 / 100).max(200).min(300);
-        self.box = rect(16 - ((1.0 - self.pos) * (width + 24).f64()).round().i64(), 56, width, self.box.h);
+        self.box = rect(16 - ((1.0 - self.pos) * (width + 24).f64()).round().i64(), 40, width, self.box.h);
         if !on || self.pos <= 0.0 {
             self.push = 0;
             self.give = 0;
@@ -634,7 +634,7 @@ impl Pane {
         self.hits = [];
         if self.pos <= 0.0 { return; }
         if self.stale() { self.refresh(); }
-        self.box.h = (floor - 56).max(120);
+        self.box.h = (floor - 40).max(120);
         b := self.box;
         (px, py) := w.pointer_pos();
         w.set_layer(1);

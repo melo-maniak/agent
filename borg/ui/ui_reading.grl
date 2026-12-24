@@ -12,7 +12,7 @@ use net_tunnel;
 
 // Cache only the screenful at the anchor. With follow on the anchor is the
 // end of the newest block. Otherwise it is a stable block and byte position.
-const TOP_Y: i64 = 54;
+const TOP_Y: i64 = 36;
 const TAIL_PAD: i64 = 18;
 const ACTION_VIEWPORT_MAX: u64 = 8;
 const PI_PREVIEW_LINES: u64 = 10;
@@ -3013,7 +3013,7 @@ impl Reader {
         // Liquid Glass header lip (visible curved refraction + smooth edge dissolve y=54..72!)
         // while keeping bottom card borders completely unclipped above the composer UI.
         // Beside the sphere app the text ends at the line under the top bar.
-        lip: i64 = if w.calm { TOP_Y + 1 } else { 0 };
+        lip: i64 = if w.calm { TOP_Y - 1 } else { 0 };
         w.clip_rows(lip, (bottom - lip).max(1));
         if self.focused_tool == 0 { self.paint_bars(w, left); }
 

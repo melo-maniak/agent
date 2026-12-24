@@ -1011,7 +1011,7 @@ impl Composer {
             self.editor.first = max_first;
         }
         plain := self.side > 0 && app.error.len() == 0 && !self.rejected && app.transcript.running_cell() == 0;
-        self.top = height - (if plain { 30.i64() } else { 56.i64() }) - count.i64() * 22;
+        self.top = height - (if plain { 24.i64() } else { 56.i64() }) - count.i64() * 22;
         mut bot := self.top - 50;
         if code || self.image.bytes.len() > 0 { bot = bot.min(self.top - 72); }
         if !code && app.first_approval(&app.active).is_some() { bot = bot.min(self.top - 94); }
@@ -1062,7 +1062,7 @@ impl Composer {
         mut strip_r := row_r;
         if self.side > 0 {
             // Level with the middle of the 4D shape.
-            strip_r.y -= 5;
+            strip_r.y -= 2;
             strip_r.w = draw_voice_strip(w, app, strip_r, &mut self.hits) - row_r.x;
         }
         draw_status_strip(w, app, strip_r, pane_open, &mut self.hits);
