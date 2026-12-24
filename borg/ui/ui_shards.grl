@@ -43,6 +43,8 @@ fn flag(v: &json::Value, key: &str) -> bool {
 }
 
 impl Voice {
+    pub fn said_at(&self) -> &str { &self.said_n }
+
     // True when something changed.
     pub fn poll(&mut self) -> bool {
         raw := fs::read(&fs::join(&root(), b"context/ui_state.json").bytes) ?? return false;

@@ -367,7 +367,7 @@ pub fn copy(text: &[u8]) -> bool {
     }
 }
 
-$copy pub struct Image { vk: u64 = 0, texture: u32 = 0, width: u32 = 0, height: u32 = 0 }
+$copy pub struct Image { vk: u64 = 0, pub texture: u32 = 0, pub width: u32 = 0, pub height: u32 = 0 }
 
 impl Image {
     pub fn missing() -> Image { Image { .. } }

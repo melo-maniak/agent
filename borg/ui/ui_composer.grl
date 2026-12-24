@@ -718,6 +718,9 @@ pub struct Composer {
     sent: bool = false,
     last_send_ms: u64 = 0,
     image: ui_attachment::Image = ui_attachment::Image { .. },
+    // Small picture of the attachment, made once per attachment.
+    thumb: ui_window::Image = ui_window::Image::missing(),
+    thumb_key: u64 = 0,
     rejected: bool = false,
     lines: []ui_type::Line,
     layout_scale: f64 = 0.0,
@@ -734,6 +737,8 @@ pub struct Composer {
     pub hits: StripHits = StripHits { .. },
     pub team_rect: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 }
 }
+
+const FILE_TAG: &str = "[Attached file: ";
 
 pub fn new(id: borg_types::Uuid) -> Composer {
     mut editor := ui_buffer::multiline(ui_buffer::CHAT_MAX_BYTES);
@@ -1013,7 +1018,8 @@ impl Composer {
         plain := self.side > 0 && app.error.len() == 0 && !self.rejected && app.transcript.running_cell() == 0;
         self.top = height - (if plain { 24.i64() } else { 56.i64() }) - count.i64() * 22;
         mut bot := self.top - 50;
-        if code || self.image.bytes.len() > 0 { bot = bot.min(self.top - 72); }
+        if code { bot = bot.min(self.top - 72); }
+        if self.image.bytes.len() > 0 || self.editor.text().find(FILE_TAG).is_some() { bot = bot.min(self.top - 122); }
         if !code && app.first_approval(&app.active).is_some() { bot = bot.min(self.top - 94); }
         bot
     }
@@ -1092,7 +1098,20 @@ impl Composer {
             if hr { w.pill(rr, 0xff9f43, 0.16, 0xf28a2e, 0.10, 0xffcf9e, 0.38); }
             w.label(x, self.top - 46, width, title, if hr { 0xfaf4f1 } else { 0xff9f43 }, 13.0, 550.0);
         }
+        // What he pasted or dropped, to check before sending: the picture itself, and a card per file.
+        mut card_x := x - 2;
+        if self.image.bytes.len() == 0 && self.thumb_key != 0 {
+            self.thumb.release();
+            self.thumb = ui_window::Image::missing();
+            self.thumb_key = 0;
+        }
         if self.image.bytes.len() != 0 {
+            key := self.image.bytes.len() * 31 + self.image.width.u64() * 7 + self.image.height.u64();
+            if key != self.thumb_key {
+                self.thumb.release();
+                self.thumb = w.decode(&self.image.bytes, false);
+                self.thumb_key = key;
+            }
             format := if self.image.jpeg { "JPEG" } else { "PNG" };
             kb := (self.image.bytes.len() + 512) / 1024;
             sz_lbl := if kb >= 1024 {
@@ -1103,20 +1122,48 @@ impl Composer {
             meta_lbl := f"{self.image.width}×{self.image.height} · {sz_lbl}";
             fw := w.label_width(format, 12.0, 580.0) ?? 32;
             mw := w.label_width(&meta_lbl, 12.0, 440.0) ?? 110;
-            chip_w := 28 + fw + 8 + mw + 26;
-            ir := rect(x - 2, self.top - 66, chip_w, 26);
+            mut pic_w: i64 = 26;
+            if self.thumb.texture != 0 {
+                k := (110.0 / self.thumb.width.f64()).min(64.0 / self.thumb.height.f64()).min(1.0);
+                pic_w = (self.thumb.width.f64() * k).round().i64();
+            }
+            chip_w := 8 + pic_w + 12 + fw.max(mw) + 34;
+            box := rect(card_x, self.top - 114, chip_w, 74);
+            card_x += chip_w + 8;
+            w.card(box, 12.0, 3.0, 1.0, 0x1b161b, 0.82, 0x151116, 0.86, 0xffffff, 0.12);
+            if self.thumb.texture != 0 { w.picture(self.thumb, box.x + 6, box.y + 5, 110, 64, box.y + 70); }
+            else { w.paperclip_icon(box.x.f64() + 20.0, box.y.f64() + 37.0, 7.0, 0xa3989d, 0.90); }
+            text_x := box.x + 8 + pic_w + 10;
+            ir := rect(box.x + chip_w - 28, box.y + 4, 24, 24);
             self.hits.image_remove = ir;
             hi := px > 0.0 && py > 0.0 && ui_geometry::contains(ir, px.i64(), py.i64());
-            w.card(ir, 13.0, 3.0, 1.0,
-                if hi { 0x262025 } else { 0x1b161b }, if hi { 0.84 } else { 0.72 },
-                if hi { 0x1f1a1e } else { 0x151116 }, if hi { 0.86 } else { 0.76 },
-                0xffffff, if hi { 0.18 } else { 0.09 });
-            w.paperclip_icon(ir.x.f64() + 14.0, ir.y.f64() + 13.0, 6.2, if hi { 0xe6dedf } else { 0xa3989d }, 0.90);
-            w.label(ir.x + 26, ir.y + 17, fw + 4, format, 0xe8e0df, 12.0, 580.0);
-            w.label(ir.x + 26 + fw + 8, ir.y + 17, mw + 4, &meta_lbl, 0x9b9095, 12.0, 440.0);
-            w.label(ir.x + chip_w - 17, ir.y + 17, 14, "×", if hi { 0xfaf4f1 } else { 0x8f8489 }, 14.0, 520.0);
+            w.label(text_x, box.y + 33, fw + 4, format, 0xe8e0df, 12.0, 580.0);
+            w.label(text_x, box.y + 52, mw + 4, &meta_lbl, 0x9b9095, 12.0, 440.0);
+            w.label(ir.x + 8, ir.y + 17, 14, "×", if hi { 0xfaf4f1 } else { 0x8f8489 }, 15.0, 520.0);
             desc := f"Remove attached {format} ({meta_lbl})";
             w.describe(.Button, &desc, "", false, ir.x, ir.y, ir.w, ir.h);
+        }
+        mut rest := display.to_vec();
+        while card_x + 120 < x + width {
+            Some(at) := rest.find(FILE_TAG) else { break; };
+            rest = rest[at + FILE_TAG.len()..].to_vec();
+            Some(end) := rest.find("]") else { break; };
+            mut cut: u64 = 0;
+            mut dot := end;
+            for i in end {
+                if rest[i] == 47 { cut = i + 1; dot = end; }
+                if rest[i] == 46 { dot = i; }
+            }
+            name := ui_window::ellipsis(w, &rest[cut..end].to_text_lossy(), 190, 12.5, 560.0);
+            kind := if dot + 1 < end && end - dot < 7 { rest[dot + 1..end].to_text_lossy() } else { "file".to_string() };
+            nw := w.label_width(&name, 12.5, 560.0) ?? 120;
+            box := rect(card_x, self.top - 114, nw + 62, 74);
+            w.card(box, 12.0, 3.0, 1.0, 0x1b161b, 0.82, 0x151116, 0.86, 0xffffff, 0.12);
+            w.paperclip_icon(box.x.f64() + 24.0, box.y.f64() + 37.0, 8.0, 0xff9f43, 0.95);
+            w.label(box.x + 46, box.y + 33, nw + 4, &name, 0xe8e0df, 12.5, 560.0);
+            w.label(box.x + 46, box.y + 52, 100, &kind, 0x9b9095, 12.0, 440.0);
+            card_x += nw + 70;
+            rest = rest[end..].to_vec();
         }
         tx := self.text_origin_x();
         tw_max := if code { (width - 108).max(120) } else if self.side > 0 { width - 34 } else { (width - 124).max(120) };

@@ -135,6 +135,9 @@ fn src_to_disp(row: &Row, rel_src: u64) -> u64 {
 
 pub struct Reader {
     pub typing_moved: bool = false,
+    // The question this answer belongs to, under the top line while it is scrolled away: a click goes there.
+    pub ask_rect: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 },
+    ask_block: u64 = 0,
     rows: []Row,
     above: []Row,
     fixed: Point,
@@ -2269,6 +2272,31 @@ impl Reader {
         0
     }
 
+    pub fn jump_ask(&mut self) {
+        if self.ask_block == 0 { return; }
+        self.follow = false;
+        self.interrupt();
+        self.block = self.ask_block;
+        self.anchor_part = 0;
+        self.row_idx = 0;
+        self.shift = 0;
+        self.px_delta = 0;
+        self.step = 0;
+        self.width = 0;
+    }
+
+    // His message above the first row on screen, None when it is itself on screen.
+    fn question(&self, t: &ui_transcript::Transcript) -> u64? {
+        if self.focused_tool != 0 || self.rows.len() == 0 || t.len() == 0 { return None; }
+        mut i := t.locate(self.rows[0].block);
+        if i >= t.len() || t.view(i).user { return None; }
+        while i > 0 {
+            i -= 1;
+            if t.view(i).user { return Some(i); }
+        }
+        None
+    }
+
     pub fn jump_bottom(&mut self) {
         self.follow = true;
         self.interrupt();
@@ -3052,7 +3080,26 @@ impl Reader {
         // Liquid Glass header lip (visible curved refraction + smooth edge dissolve y=54..72!)
         // while keeping bottom card borders completely unclipped above the composer UI.
         // Beside the sphere app the text ends at the line under the top bar.
-        lip: i64 = if w.calm { TOP_Y - 1 } else { 0 };
+        mut lip: i64 = if w.calm { TOP_Y - 1 } else { 0 };
+        self.ask_rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 };
+        if w.calm {
+            if Some(q) := self.question(&app.transcript) {
+                m := app.transcript.view(q);
+                b := m.text.bytes();
+                mut one := []u8();
+                for c in b[..b.len().min(400)] { one.push(if c < 32 { 32.u8() } else { c }); }
+                line := ui_window::ellipsis(w, &f"↑  {one.to_text_lossy().bytes().trim().to_text_lossy()}", width - 24, 12.5, 500.0);
+                self.ask_block = m.block_id;
+                self.ask_rect = ui_geometry::Rect { x: left - 15, y: TOP_Y + 1, w: width + 15, h: 23 };
+                over := has_ptr && ui_geometry::contains(self.ask_rect, ptr_x.i64(), ptr_y.i64());
+                w.unclip();
+                w.set_text_alpha(1.0);
+                w.card(ui_geometry::Rect { x: left - 15, y: TOP_Y + 5, w: 3, h: 15 }, 1.5, 2.0, 0.0, 0x1e90ff, 0.95, 0x1e90ff, 0.95, 0, 0.0);
+                w.label(left, TOP_Y + 17, width - 8, &line, if over { 0xffffff } else { 0x9fc4ee }, 12.5, 500.0);
+                w.describe(.Button, "Go to the question", "", false, self.ask_rect.x, self.ask_rect.y, self.ask_rect.w, self.ask_rect.h);
+                lip = TOP_Y + 25;
+            }
+        }
         w.clip_rows(lip, (bottom - lip).max(1));
         if self.focused_tool == 0 { self.paint_bars(w, left); }
 

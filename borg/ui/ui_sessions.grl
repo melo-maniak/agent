@@ -1532,6 +1532,13 @@ impl Browser {
         if !self.voice.fresh { return; }
         self.voice.fresh = false;
         if self.active.format() != self.voice.sid || self.voice.said.len() == 0 { return; }
+        // Only words from the last seconds: the same file written again must not bring an old message back.
+        mut spoken: u64 = 0;
+        for c in self.voice.said_at().bytes() {
+            if c < 48 || c > 57 { break; }
+            spoken = spoken * 10 + (c - 48).u64();
+        }
+        if net_tunnel::wall_ms() / 1000 > spoken + 8 { return; }
         said := self.voice.said.to_string();
         self.echo_start(&said);
     }
@@ -1540,7 +1547,7 @@ impl Browser {
     pub fn echo_live(&mut self) -> bool {
         if self.echo.len() == 0 { return false; }
         age := net_tunnel::now_ms().saturating_sub(self.echo_ms);
-        lost := (age > 10000 && !self.running && !self.pending) || age > 120000;
+        lost := (age > 10000 && !self.running && !self.pending) || age > 30000;
         if lost || self.error.len() > 0 || !self.echo_session.eq(&self.active) || self.last_said() > self.echo_after {
             self.echo = "".to_string();
             self.dirty = true;

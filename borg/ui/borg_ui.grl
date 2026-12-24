@@ -1259,6 +1259,9 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
             } else if reading && !editing && !shards.contains(x, y) && hit_rect(&choice_rects, x, y) != u64::MAX {
                 shape = .Hand;
                 hkey = 5650 + hit_rect(&choice_rects, x, y);
+            } else if reading && !editing && reader.ask_rect.w > 0 && ui_geometry::contains(reader.ask_rect, x, y) && !shards.contains(x, y) {
+                shape = .Hand;
+                hkey = 5641;
             } else if reading && w.calm && ui_geometry::contains(small_rect(w.width), x, y) {
                 shape = .Hand;
                 hkey = 5640;
@@ -2257,6 +2260,11 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     }
                 }
                 // 3. Transcript interactive controls: Jump to bottom, Scrollbar, Hover Copy pill, Collapsible Action Group, Tool/Thinking rows
+                if reader.ask_rect.w > 0 && ui_geometry::contains(reader.ask_rect, cx, cy) {
+                    reader.jump_ask();
+                    app.dirty = true;
+                    continue;
+                }
                 if reader.jump_rect.w > 0 && ui_geometry::contains(reader.jump_rect, cx, cy) {
                     reader.jump_bottom();
                     app.dirty = true;
