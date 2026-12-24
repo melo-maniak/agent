@@ -80,6 +80,8 @@ if [[ -f $gui_dir/win32/grail_win32.c && -d $grail_dir/graphics ]]; then
             print "        SetWindowLongPtrW(w->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(w->hwnd, GWL_EXSTYLE) | WS_EX_LAYERED);"
             # The sphere app fades it in itself: unseen until then, or it flashes at the wrong place and size.
             print "        SetLayeredWindowAttributes(w->hwnd, 0, getenv(\"BORG_UI_UNSEEN\") ? 0 : 236, LWA_ALPHA); }"
+            # Windows fades a new window in even then: cloak it (13) without its own animation (3) until reveal() in ui_window.grl.
+            print "    if (getenv(\"BORG_UI_UNSEEN\")) { BOOL yes = TRUE; DwmSetWindowAttribute(w->hwnd, 3, &yes, sizeof(yes)); DwmSetWindowAttribute(w->hwnd, 13, &yes, sizeof(yes)); }"
         }' > "$tmp/grail_win32.c"
     grep -q 'borg.ico' "$tmp/grail_win32.c"
     grep -q 'LWA_ALPHA' "$tmp/grail_win32.c"

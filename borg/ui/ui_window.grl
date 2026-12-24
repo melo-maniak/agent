@@ -48,6 +48,7 @@ extern "C" lib "grail_wl" fn gui_wl_focused(w: u64) -> i32;
     extern "C" lib "user32" fn GetClassLongPtrA(hwnd: u64, index: i32) -> u64;
     extern "C" lib "user32" fn SendMessageA(hwnd: u64, msg: u32, w: u64, l: u64) -> u64;
     extern "C" lib "uxtheme" fn SetWindowThemeAttribute(hwnd: u64, kind: i32, options: CPtr, size: u32) -> i32;
+    extern "C" lib "dwmapi" fn DwmSetWindowAttribute(hwnd: u64, kind: u32, value: CPtr, size: u32) -> i32;
     extern "C" lib "user32" fn SetPropA(hwnd: u64, name: CStr, value: u64) -> i32;
     extern "C" lib "user32" fn ShowWindow(hwnd: u64, cmd: i32) -> i32;
     extern "C" lib "user32" fn IsZoomed(hwnd: u64) -> i32;
@@ -790,6 +791,17 @@ impl Window {
             if zoomed { n = 3; }
         }
         n
+    }
+
+    // A window opened by the sphere app starts cloaked (native/build-windows.sh): show it once size and first picture are right.
+    pub fn reveal(&self) {
+        @if target.os == .windows {
+            unsafe {
+                no := []u8[0, 0, 0, 0];
+                _ := DwmSetWindowAttribute(gui_wl_surface(self.wl), 13, no.cptr(), 4);
+                _ := DwmSetWindowAttribute(gui_wl_surface(self.wl), 3, no.cptr(), 4);
+            }
+        }
     }
 
     // The small window stays above other programs.
