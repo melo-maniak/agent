@@ -764,7 +764,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
         // The sphere app's side: voice, switches, usage.
         if now_hot_ns.saturating_sub(voice_ns) >= 120_000_000 {
             voice_ns = now_hot_ns;
-            if app.voice.poll() { app.dirty = true; }
+            if app.voice.poll() { app.dirty = true; app.echo_voice(); }
             w.calm = app.voice.on;
             app.shards_open = shards.shown;
             if app.voice.on {
@@ -897,6 +897,11 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     asking: u64? = if editing || app.running { None } else { app.transcript.asking() };
                     mut bottom := if editing { cell.prepare(w, app, width) } else { drafts[draft].prepare(w, app, chat) };
                     if asking.is_some() { bottom -= 44; }
+                    mut echo := []string();
+                    if !editing && reader.focused_tool == 0 && app.echo_live() {
+                        echo = ui_reading::Reader::echo_lines(w, &app.echo, chat - 64 - reader.give);
+                        bottom -= ui_reading::Reader::echo_height(echo.len());
+                    }
                     choice_rects = [];
                     if Some(ai) := asking {
                         mut cx: i64 = 32 + shards.push;
@@ -925,7 +930,8 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     reader.paint(w, app, bottom, chat);
                     w.veil = 1.0;
                     w.set_text_alpha(1.0);
-                    if app.live && app.transcript.len() == 0 {
+                    if echo.len() > 0 { ui_reading::Reader::paint_echo(w, &echo, 32 + reader.push, bottom, chat - 64 - reader.give); }
+                    if app.live && app.transcript.len() == 0 && echo.len() == 0 {
                         empty_w := (chat - 64).max(240);
                         w.label((chat - empty_w) / 2, 102, empty_w, "No messages yet — ask Borg anything below.", MUTED, 15.0, 400.0);
                     }

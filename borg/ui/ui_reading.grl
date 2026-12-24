@@ -2897,6 +2897,35 @@ impl Reader {
         2
     }
 
+    // His message at the bottom of the chat until the real one arrives; the same look, at most eight lines.
+    pub fn echo_lines(w: &ui_window::Window, text: &str, width: i64) -> []string {
+        style := ui_type::Style { px: 15.0 * w.scale, weight: 550.0, tabular: false };
+        b := text.bytes();
+        mut out := []string();
+        mut at: u64 = 0;
+        while at <= b.len() && out.len() < 8 {
+            mut stop := at;
+            while stop < b.len() && b[stop] != 10 { stop += 1; }
+            for l in w.layout(false, b[at..stop], style, (width - 8).max(80).f64() * w.scale) {
+                if out.len() < 8 { out.push(b[at + l.start..at + l.end].to_text_lossy()); }
+            }
+            at = stop + 1;
+        }
+        out
+    }
+
+    pub fn echo_height(n: u64) -> i64 { n.i64() * 23 + 50 }
+
+    pub fn paint_echo(w: &mut ui_window::Window, lines: &[string], left: i64, top: i64, width: i64) {
+        w.card(ui_geometry::Rect { x: left - 15, y: top + 17, w: 3, h: lines.len().i64() * 23 + 27 }, 1.5, 2.0, 0.0, 0x1e90ff, 0.95, 0x1e90ff, 0.95, 0, 0.0);
+        w.label(left, top + 30, 40, "user", 0x1e90ff, 12.5, 620.0);
+        mut y := top + 55;
+        for l in lines {
+            Reader::draw_prose_inline(w, left, y, width, l, 0xdceeff, false, true, false, false, 0, 1.0);
+            y += 23;
+        }
+    }
+
     // The old app's lines beside real text: blue for him, orange for Borg.
     fn paint_bars(&self, w: &ui_window::Window, left: i64) {
         mut y := TOP_Y - self.shift;

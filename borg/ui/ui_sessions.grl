@@ -199,6 +199,11 @@ pub struct Browser {
     pub models_rev: u64 = 0,
     pub voice: ui_shards::Voice = ui_shards::voice(),
     pub shards_open: bool = false,
+    // His words from the moment he sends them until borgd's own copy arrives.
+    pub echo: string = "".to_string(),
+    echo_ms: u64 = 0,
+    echo_after: u64 = 0,
+    echo_session: borg_types::Uuid = borg_types::Uuid::nil(),
     pub dict_state: u8 = 0,
     pub dict_enabled: bool = false,
     pub dict_ready: bool = false,
@@ -1505,6 +1510,45 @@ impl Browser {
         unsafe { ffi_client::borg_client_free(self.client); }
     }
 
+    fn last_said(&self) -> u64 {
+        mut id: u64 = 0;
+        for i in self.transcript.len() {
+            m := self.transcript.view(i);
+            if m.user { id = id.max(m.block_id); }
+        }
+        id
+    }
+
+    fn echo_start(&mut self, text: &str) {
+        self.echo_after = self.last_said();
+        self.echo_ms = net_tunnel::now_ms();
+        self.echo_session = self.active;
+        self.echo = text.bytes().trim().to_text_lossy();
+        self.dirty = true;
+    }
+
+    // Words he spoke, from the sphere app; only when this window shows that chat.
+    pub fn echo_voice(&mut self) {
+        if !self.voice.fresh { return; }
+        self.voice.fresh = false;
+        if self.active.format() != self.voice.sid || self.voice.said.len() == 0 { return; }
+        said := self.voice.said.to_string();
+        self.echo_start(&said);
+    }
+
+    // Still waiting for borgd's copy?
+    pub fn echo_live(&mut self) -> bool {
+        if self.echo.len() == 0 { return false; }
+        age := net_tunnel::now_ms().saturating_sub(self.echo_ms);
+        lost := (age > 10000 && !self.running && !self.pending) || age > 120000;
+        if lost || self.error.len() > 0 || !self.echo_session.eq(&self.active) || self.last_said() > self.echo_after {
+            self.echo = "".to_string();
+            self.dirty = true;
+            return false;
+        }
+        true
+    }
+
     fn fail(&mut self, reason: &str) -> bool {
         self.error = reason.to_string();
         self.dirty = true;
@@ -1577,7 +1621,11 @@ impl Browser {
     // queued: keep the draft until pending clears without an error.
     pub fn send(&mut self, target: borg_types::Uuid, text: &str, image: &ui_attachment::Image) -> bool {
         if text.bytes().len() > 1048576 { return self.fail("Message exceeds 1 MiB"); }
-        if text.bytes().len() <= 60000 && image.bytes.len() == 0 { return self.submit(target, text, false); }
+        if text.bytes().len() <= 60000 && image.bytes.len() == 0 {
+            sent := self.submit(target, text, false);
+            if sent { self.echo_start(text); }
+            return sent;
+        }
         if self.pending || text.bytes().find(b"\x00").is_some() { return false; }
         if text.bytes().trim().len() == 0 && image.bytes.len() == 0 { return self.fail("Enter non-empty text without NUL"); }
         if target.is_nil() || !self.active.eq(&target) || !self.online || !self.live || self.conn.failed ||

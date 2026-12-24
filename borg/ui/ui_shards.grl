@@ -24,6 +24,11 @@ pub struct Voice {
     pub code: bool = false,
     pub talk: u8 = 0,
     pub usage: string = "".to_string(),
+    // What he just said, before borgd has it.
+    pub said: string = "".to_string(),
+    pub sid: string = "".to_string(),
+    pub fresh: bool = false,
+    said_n: string = "".to_string(),
     raw: []u8 = []
 }
 
@@ -43,6 +48,11 @@ impl Voice {
             Ok(v) => v,
             Err(_) => { return false; } // half written: next look
         };
+        n := member(&doc, "said_n");
+        if self.on && n != self.said_n { self.fresh = true; }
+        self.said_n = n;
+        self.said = member(&doc, "said");
+        self.sid = member(&doc, "sid");
         self.on = true;
         self.mute = flag(&doc, "mute");
         self.typing = flag(&doc, "typing");
