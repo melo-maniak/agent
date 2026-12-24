@@ -73,7 +73,7 @@ build_one() {
       pids+=("$!")
       ;;
     windows-x86_64)
-      "$GRAIL_BIN" build --release --target "$target" --no-debug-info "$@" -o "$tmp/$name.exe" "$entry"
+      "$GRAIL_BIN" build --target "$target" --no-debug-info "$@" -o "$tmp/$name.exe" "$entry"
       mv "$tmp/$name.exe" "$out/"
       ;;
     macos-*)
