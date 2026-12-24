@@ -836,7 +836,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 // ---- Layer 0: Base scene (transcript + animated bottom mode aurora) ----
                 w.set_layer(0);
                 if chat > 0 {
-                    asking := if editing || app.running { None } else { app.transcript.asking() };
+                    asking: u64? = if editing || app.running { None } else { app.transcript.asking() };
                     mut bottom := if editing { cell.prepare(w, app, width) } else { drafts[draft].prepare(w, app, chat) };
                     if asking.is_some() { bottom -= 44; }
                     choice_rects = [];

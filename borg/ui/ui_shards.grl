@@ -32,7 +32,7 @@ struct Hit { r: ui_geometry::Rect, act: u8, at: u64 }
 pub struct Pane {
     pub shown: bool = false,
     // Dictation runs in the sphere app: 1 listening, 2 writing, 0 off.
-    pub dictation: u32 = 0,
+    pub dictation: u8 = 0,
     steps: []Step = [],
     folders: []string = [],
     entries: []Entry = [],
