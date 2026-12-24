@@ -67,7 +67,8 @@ if [[ -f $gui_dir/win32/grail_win32.c && -d $grail_dir/graphics ]]; then
         "$gui_dir/gpu/grail_ui_vk.c" "$tmp/libgrail_graphics.dll.a" -lm
 
     # Window and taskbar icon: borg.ico beside the program.
-    sed 's/\r$//' "$gui_dir/win32/grail_win32.c" | awk '{ print }
+    # The + button takes any file, not only pictures.
+    sed -e 's/\r$//' -e 's/ofn.lpstrTitle = L"Attach image";/ofn.lpstrTitle = L"Add a file"; ofn.nFilterIndex = 2;/' "$gui_dir/win32/grail_win32.c" | awk '{ print }
         /wc\.lpszClassName = cls_name;/ {
             print "        { static wchar_t ico[MAX_PATH + 16]; wchar_t *cut; GetModuleFileNameW(NULL, ico, MAX_PATH);"
             print "          cut = wcsrchr(ico, 92); if (cut) { wcscpy(cut + 1, L\"borg.ico\");"
@@ -81,6 +82,7 @@ if [[ -f $gui_dir/win32/grail_win32.c && -d $grail_dir/graphics ]]; then
         }' > "$tmp/grail_win32.c"
     grep -q 'borg.ico' "$tmp/grail_win32.c"
     grep -q 'LWA_ALPHA' "$tmp/grail_win32.c"
+    grep -q 'nFilterIndex = 2' "$tmp/grail_win32.c"
     cp "$repo_root/assets/borg.ico" "$out/borg.ico"
     cp "$repo_root/assets/borg-logo-small.png" "$out/borg-logo.png"
     dll grail_wl -I"$gui_dir/wayland" -I"$gui_dir/win32" \

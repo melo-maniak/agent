@@ -8,7 +8,9 @@ use ui_geometry;
 use ui_type;
 use ui_window;
 use ui_glass;
+use ui_orb;
 use ui_sessions;
+use ui_shards;
 use ui_team;
 use ui_transcript;
 use borg_types;
@@ -24,6 +26,13 @@ pub const HINT_STOP_CELL: u8 = 4;
 pub const HINT_EDIT_CELL: u8 = 5;
 pub const HINT_DISCARD_CELL: u8 = 9;
 pub const HINT_REVIEW: u8 = 10;
+// The icons beside the chat box.
+pub const HINT_NOTES: u8 = 40;
+pub const HINT_RECORD: u8 = 41;
+pub const HINT_CODE: u8 = 42;
+pub const HINT_VOICE: u8 = 43;
+pub const HINT_TYPING: u8 = 44;
+pub const HINT_TALK: u8 = 45;
 
 pub fn short_cwd(cwd: &str) -> string {
     home := host::env("HOME");
@@ -90,7 +99,7 @@ pub struct StripHits {
 
 fn draw_status_strip(w: &mut ui_window::Window, app: &ui_sessions::Browser, dock_r: ui_geometry::Rect, pane_open: bool, hits: &mut StripHits) {
     sy := dock_r.y - 10;
-    mut cx := dock_r.x + 12 + w.orb_slot(dock_r.y);
+    mut cx := dock_r.x + 12 + (if w.calm { 48.i64() } else { 0.i64() });
     end_x := dock_r.x + dock_r.w - 12;
     (px, py) := w.pointer_pos();
     has_ptr := px > 0.0 && py > 0.0;
@@ -124,7 +133,7 @@ fn draw_status_strip(w: &mut ui_window::Window, app: &ui_sessions::Browser, dock
         st_txt = "waiting".to_string();
     } else if is_run {
         st_col = if app.focused_subagent { 0xa78bfa } else { 0xffb066 };
-        verb := if is_compact { "compacting" } else { "running" };
+        verb := if is_compact { "compacting".to_string() } else if w.calm { ui_orb::name(ui_orb::step(app)) } else { "running".to_string() };
         now := net_tunnel::wall_ms();
         if app.running_since_ms > 0 && now > app.running_since_ms {
             run_secs = (now - app.running_since_ms) / 1000;
@@ -137,20 +146,20 @@ fn draw_status_strip(w: &mut ui_window::Window, app: &ui_sessions::Browser, dock
         st_col = 0x6ebed2;
         st_txt = "waiting".to_string();
     }
+    step := ui_orb::step(app);
+    if w.calm && app.online && app.live && !has_app && !stopping {
+        if !is_run && st_txt == "idle" { st_txt = ui_orb::name(step); }
+        st_col = ui_orb::color(step);
+    }
     st_x0 := cx;
     st_wt := if is_run || has_app { 580.0 } else { 500.0 };
     waiting := st_txt == "waiting";
-    icon_w: i64 = if is_run || stopping || waiting || !app.live { 14 } else { 10 };
+    icon_w: i64 = if w.calm { 0 } else if is_run || stopping || waiting || !app.live { 14 } else { 10 };
     // Reserve stable bucketed width with tabular numerals so ticking digits NEVER shift the rest of the UI!
     sw_raw := if is_run {
-        bucket := if is_compact {
-            if run_secs >= 60 { "compacting 59m 59s" } else { "compacting 59s" }
-        } else {
-            if run_secs >= 3600 { "running 99h 59m" }
-            else if run_secs >= 60 { "running 59m 59s" }
-            else { "running 59s" }
-        };
-        bw := w.label_width_tabular(bucket, 13.0, st_wt) ?? 68;
+        verb := if is_compact { "compacting".to_string() } else if w.calm { ui_orb::name(step) } else { "running".to_string() };
+        bucket := if run_secs >= 3600 { f"{verb} 99h 59m" } else if run_secs >= 60 { f"{verb} 59m 59s" } else { f"{verb} 59s" };
+        bw := w.label_width_tabular(&bucket, 13.0, st_wt) ?? 68;
         aw := w.label_width_tabular(&st_txt, 13.0, st_wt) ?? 48;
         bw.max(aw)
     } else {
@@ -174,7 +183,9 @@ fn draw_status_strip(w: &mut ui_window::Window, app: &ui_sessions::Browser, dock
             cx += icon_w + sw;
         } else {
             disp_col: u32 = if hov_st { 0xfaf4f1 } else { st_col };
-            if is_run || stopping || !app.live {
+            if w.calm {
+                // The 4D shape stands here.
+            } else if is_run || stopping || !app.live {
                 w.spinner(cx, sy - 10, disp_col, 0.96);
             } else if waiting {
                 w.pill(rect(cx, sy - 9, 8, 8), disp_col, 0.25, disp_col, 0.25, disp_col, 0.95);
@@ -183,7 +194,7 @@ fn draw_status_strip(w: &mut ui_window::Window, app: &ui_sessions::Browser, dock
             }
             cx += icon_w;
             if is_run {
-                do_sweep := app.cfg.animations && !hov_st;
+                do_sweep := app.cfg.animations && !hov_st && !w.calm;
                 sb_col: u32 = if app.focused_subagent { 0x9b7bf7 } else { 0xff8470 };
                 txt_col: u32 = if do_sweep { sb_col } else { disp_col };
                 if do_sweep {
@@ -385,6 +396,96 @@ fn config_item(w: &mut ui_window::Window, x: i64, y: i64, tw: i64, text: &str, d
     if hov { w.pill(r, 0xffffff, 0.10, 0xffffff, 0.06, 0xffffff, 0.22); }
     w.label(x, y, tw + 2, text, if hov { 0xfaf4f1 } else { col }, 13.0, 480.0);
     w.describe(.Button, desc, "", false, r.x, r.y, r.w, r.h);
+    r
+}
+
+// claude-opus-5-6 -> Opus 5.6
+fn model_name(id: &str) -> string {
+    b := id.bytes();
+    from: u64 = if id.starts_with("claude-") { 7 } else { 0 };
+    mut out := []u8();
+    for i in from..b.len() {
+        mut c := b[i];
+        if i == from && c >= 97 && c <= 122 { c -= 32; }
+        else if c == 45 {
+            between := i > from && i + 1 < b.len() && b[i - 1] >= 48 && b[i - 1] <= 57 && b[i + 1] >= 48 && b[i + 1] <= 57;
+            c = if between { 46 } else { 32 };
+        }
+        out.push(c);
+    }
+    out.to_text_lossy()
+}
+
+// Model, effort, context, usage and settings at the right end of the status row; returns where they start.
+fn draw_voice_strip(w: &mut ui_window::Window, app: &ui_sessions::Browser, row: ui_geometry::Rect, hits: &mut StripHits) -> i64 {
+    y := row.y - 10;
+    gap: i64 = 18;
+    model := model_name(&app.model);
+    budget := app.effective_context_budget();
+    left_pct := if budget > 0 { (budget.saturating_sub(app.effective_context_used()) * 100) / budget } else { 0 };
+    ctx := if budget > 0 { f"{left_pct}% context left" } else { "".to_string() };
+    mw := w.label_width(&model, 13.0, 480.0) ?? 0;
+    mut ew := w.label_width(&app.effort, 13.0, 480.0) ?? 0;
+    mut uw := w.label_width(&app.voice.usage, 13.0, 480.0) ?? 0;
+    mut xw := w.label_width(&ctx, 13.0, 480.0) ?? 0;
+    room := row.w - 330;
+    if mw + ew + uw + xw + 4 * gap > room { xw = 0; }
+    if mw + ew + uw + 3 * gap > room { uw = 0; }
+    if mw + ew + 2 * gap > room { ew = 0; }
+    mut rx := row.x + row.w - 30;
+    sr := rect(rx, y - 16, 24, 24);
+    hits.settings = sr;
+    (px, py) := w.pointer_pos();
+    hov := px > 0.0 && py > 0.0 && ui_geometry::contains(sr, px.i64(), py.i64());
+    if hov { w.pill(sr, 0xffffff, 0.11, 0xffffff, 0.07, 0xffffff, 0.22); }
+    w.cog_icon(sr.x.f64() + 12.0, sr.y.f64() + 12.0, 8.2, if hov { 0xfaf4f1 } else { 0xc8ccd2 }, 0.94);
+    w.describe(.Button, "Settings (Ctrl+,)", "", false, sr.x, sr.y, sr.w, sr.h);
+    rx -= 12;
+    if uw > 0 {
+        w.label(rx - uw, y, uw + 4, &app.voice.usage, 0xe6e9ef, 13.0, 480.0);
+        rx -= uw + gap;
+    }
+    if xw > 0 {
+        hits.context = config_item(w, rx - xw, y, xw, &ctx, &ctx, if left_pct <= 10 { 0xff7b88 } else { 0xaeb4c0 });
+        rx -= xw + gap;
+    }
+    if ew > 0 {
+        hits.effort = config_item(w, rx - ew, y, ew, &app.effort, &app.effort, 0xaeb4c0);
+        rx -= ew + gap;
+    }
+    if mw > 0 {
+        hits.model = config_item(w, rx - mw, y, mw, &model, &app.model, 0xd6d8e0);
+        rx -= mw + gap;
+    }
+    rx
+}
+
+// One round icon beside the chat box; its name shows above it while the mouse is on it.
+fn icon(w: &mut ui_window::Window, hits: &mut StripHits, x: i64, y: i64, id: u8, glyph: &str, name: &str, on: bool) -> ui_geometry::Rect {
+    r := rect(x, y, 34, 34);
+    (px, py) := w.pointer_pos();
+    hov := px > 0.0 && py > 0.0 && ui_geometry::contains(r, px.i64(), py.i64());
+    if hov { w.pill(r, 0xffffff, 0.13, 0xffffff, 0.08, 0xffffff, 0.26); }
+    col: u32 = if on { 0xff9f43 } else if hov { 0xffffff } else { 0xe2e7f0 };
+    if glyph.len() == 0 {
+        w.card(rect(x + 10, y + 10, 14, 14), 3.5, 3.0, 0.0, col, 0.96, col, 0.96, 0, 0.0);
+    } else {
+        size := if glyph == "</>" { 14.0 } else { 19.0 };
+        weight := if glyph == "</>" { 700.0 } else { 400.0 };
+        gw := w.label_width(glyph, size, weight) ?? 19;
+        w.label(x + (34 - gw) / 2, y + (if glyph == "</>" { 22.i64() } else { 26.i64() }), gw + 6, glyph, col, size, weight);
+    }
+    if hov {
+        tw := w.label_width(name, 12.0, 500.0) ?? 60;
+        t := rect((x + 17 - tw / 2 - 9).min(w.width - tw - 26).max(8), y - 30, tw + 18, 24);
+        w.card(t, 7.0, 3.0, 1.0, 0x1b161b, 0.98, 0x151116, 0.98, 0xffffff, 0.16);
+        w.label(t.x + 9, t.y + 16, tw + 4, name, 0xf6ede8, 12.0, 500.0);
+    }
+    w.describe(.Button, name, "", on, r.x, r.y, r.w, r.h);
+    if id != HINT_NONE {
+        hits.hint_rects.push(r);
+        hits.hint_ids.push(id);
+    }
     r
 }
 
@@ -618,6 +719,8 @@ pub struct Composer {
     top: i64 = 0,
     left: i64 = 0,
     width: i64 = 0,
+    // Room for four icons on each side of the box; 0 without the sphere app.
+    side: i64 = 0,
     count: u64 = 0,
     pub hits: StripHits = StripHits { .. },
     pub team_rect: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 }
@@ -687,11 +790,20 @@ impl Composer {
 
     pub fn attach(&mut self, app: &mut ui_sessions::Browser, path: &[u8]) {
         if self.composing() || app.pending || !self.matches(&app.active) { return; }
-        if self.image.bytes.len() != 0 { app.error = "Remove the current image first".to_string(); }
-        else if Some(image) := ui_attachment::load(path) {
-            self.image = image;
-            app.error = "".to_string();
-        } else { app.error = "Drop one local PNG or JPEG up to 50 MiB".to_string(); }
+        if path.len() == 0 { app.error = "That could not be opened as a file".to_string(); app.dirty = true; return; }
+        app.error = "".to_string();
+        app.dirty = true;
+        if self.image.bytes.len() == 0 {
+            if Some(image) := ui_attachment::load(path) {
+                self.image = image;
+                return;
+            }
+        }
+        // Anything else goes in as its path, written the way Borg's tools want it; Borg opens it himself.
+        mut p := []u8();
+        for c in path { p.push(if c == 92 { 47 } else { c }); }
+        if p.len() > 2 && (p[0] == 67 || p[0] == 99) && p[1] == 58 { p = p[2..].to_vec(); }
+        self.insert_text(&f"[Attached file: {p.to_text_lossy()}] ");
         app.dirty = true;
     }
 
@@ -833,11 +945,12 @@ impl Composer {
     }
 
     pub fn prepare(&mut self, w: &ui_window::Window, app: &ui_sessions::Browser, span: i64) -> i64 {
-        width := (span - 64).max(240);
+        code := self.runtime.len() > 0;
+        self.side = if code || !app.voice.on { 0 } else { 168 };
+        width := if self.side > 0 { (span - 64 - 2 * self.side).max(80) } else { (span - 64).max(240) };
         x := (span - width) / 2;
         height := w.height;
         s := w.scale;
-        code := self.runtime.len() > 0;
         style := ui_type::Style { px: (if code { 14.0 } else { 15.0 }) * s, weight: 400.0, tabular: false };
         mut reflowed := false;
         if self.layout_scale != s || self.width != width || self.composing() || self.display[..] != self.editor.text() {
@@ -850,7 +963,7 @@ impl Composer {
                     if next[i] == 10 { start = i + 1; }
                 }
             }
-            text_w := if code { (width - 108).max(120) } else { (width - 124).max(120) };
+            text_w := if code { (width - 108).max(120) } else if self.side > 0 { width - 34 } else { (width - 124).max(120) };
             tail := self.tail(w, next[start..], start, style, text_w.f64() * s);
             if start == 0 || tail.len() == 0 { self.lines = tail; }
             else {
@@ -871,7 +984,7 @@ impl Composer {
         for i in self.lines.len() {
             if self.lines[i].start <= caret { focus = i; }
         }
-        count := self.lines.len().min(if code { ((height - 220).max(44) / 22).u64().min(12) } else { 4 }).max(1);
+        count := self.lines.len().min(if code { ((height - 220).max(44) / 22).u64().min(12) } else if self.side > 0 { 6 } else { 4 }).max(1);
         self.count = count;
         max_first := self.lines.len().max(count) - count;
         if reflowed || caret != self.last_caret || a != self.last_anchor {
@@ -882,7 +995,8 @@ impl Composer {
         } else if self.editor.first > max_first {
             self.editor.first = max_first;
         }
-        self.top = height - 56 - count.i64() * 22;
+        plain := self.side > 0 && app.error.len() == 0 && !self.rejected && app.transcript.running_cell() == 0;
+        self.top = height - (if plain { 30.i64() } else { 56.i64() }) - count.i64() * 22;
         mut bot := self.top - 50;
         if code || self.image.bytes.len() > 0 { bot = bot.min(self.top - 72); }
         if !code && app.first_approval(&app.active).is_some() { bot = bot.min(self.top - 94); }
@@ -928,11 +1042,15 @@ impl Composer {
         // Switch to Layer 1: crisp typography, TUI-inspired clickable telemetry status strip, & controls above Liquid Glass
         w.set_layer(1);
         self.hits = StripHits { popover_y: dock_r.y - 28, .. };
-        draw_status_strip(w, app, dock_r, pane_open, &mut self.hits);
+        // The rows above and below the box keep the full width.
+        row_r := if self.side > 0 { rect(16, dock_r.y, span - 32, dock_r.h) } else { dock_r };
+        mut strip_r := row_r;
+        if self.side > 0 { strip_r.w = draw_voice_strip(w, app, row_r, &mut self.hits) - row_r.x; }
+        draw_status_strip(w, app, strip_r, pane_open, &mut self.hits);
         self.team_rect = self.hits.team;
         has_app_bar := !code && app.first_approval(&app.active).is_some();
         if has_app_bar {
-            draw_approval_bar(w, app, dock_r, &mut self.hits);
+            draw_approval_bar(w, app, row_r, &mut self.hits);
         }
         if app.notice.len() > 0 { self.notice = app.notice.to_string(); }
         in_n := w.presence(ui_window::FADE_NOTICE, app.notice.len() > 0 && !has_app_bar);
@@ -981,8 +1099,8 @@ impl Composer {
             desc := f"Remove attached {format} ({meta_lbl})";
             w.describe(.Button, &desc, "", false, ir.x, ir.y, ir.w, ir.h);
         }
-        tx := x + (if code { 3.i64() } else { 34.i64() });
-        tw_max := if code { (width - 108).max(120) } else { (width - 124).max(120) };
+        tx := self.text_origin_x();
+        tw_max := if code { (width - 108).max(120) } else if self.side > 0 { width - 34 } else { (width - 124).max(120) };
         if display.len() == 0 {
             ph := if code { "Enter code…" }
                 else if app.running { if app.cfg.steer_active { "Steer this run…" } else { "Queue next message…" } }
@@ -1012,7 +1130,7 @@ impl Composer {
             for c in &self.painted {
                 if c.offset > l.start { break; }
                 if c.offset == l.start {
-                    drawn = w.shaped(tx, y + 16, width - 96, &c.key, &c.image, c.tint);
+                    drawn = w.shaped(tx, y + 16, if self.side > 0 { tw_max } else { width - 96 }, &c.key, &c.image, c.tint);
                     break;
                 }
             }
@@ -1031,7 +1149,7 @@ impl Composer {
         btn_inset: i64 = 9;
         btn_h: i64 = 32;
         btn_y := dock_r.y + dock_r.h - btn_inset - btn_h;
-        if !code && !app.pending {
+        if !code && !app.pending && self.side == 0 {
             att_r := rect(dock_r.x + 10, btn_y + 1, 30, 30);
             self.hits.attach = att_r;
             h_att := px > 0.0 && py > 0.0 && ui_geometry::contains(att_r, px.i64(), py.i64());
@@ -1045,7 +1163,7 @@ impl Composer {
         is_stop_btn := !app.pending && !code && !has_input && app.running;
         action := if app.pending { "Pending" } else if code { "Review" } else if is_stop_btn { "Interrupt" } else if self.image.bytes.len() > 0 { "Send" } else if app.running { if app.cfg.steer_active { "Steer" } else { "Queue" } } else { "Send" };
         btn_w: i64 = if code { 72 } else { 32 };
-        btn_r := rect(dock_r.x + dock_r.w - btn_inset - btn_w, btn_y, btn_w, btn_h);
+        btn_r := rect(if self.side > 0 { span - 17 - btn_w } else { dock_r.x + dock_r.w - btn_inset - btn_w }, btn_y, btn_w, btn_h);
         self.hits.send = btn_r;
         hover_btn := !app.pending && px > 0.0 && py > 0.0 && ui_geometry::contains(btn_r, px.i64(), py.i64());
         if app.pending {
@@ -1078,7 +1196,7 @@ impl Composer {
 
         // Right-side minimal outline Mic / Dictation glass pill (pulses crimson-amber while recording)
         if !code && !app.pending {
-            mic_r := rect(btn_r.x - 36, btn_y + 1, 30, 30);
+            mic_r := rect(if self.side > 0 { dock_r.x + dock_r.w - 40 } else { btn_r.x - 36 }, btn_y + 1, 30, 30);
             self.hits.dictation = mic_r;
             h_mic := px > 0.0 && py > 0.0 && ui_geometry::contains(mic_r, px.i64(), py.i64());
             if app.dict_state == 1 {
@@ -1110,8 +1228,21 @@ impl Composer {
             w.label((span - mw) / 2, height - 15, span - 48, msg, 0xffb830, 12.5, 500.0);
         } else if code || app.transcript.running_cell() != 0 {
             draw_cell_hints(w, span, height - 15, code, &mut self.hits);
-        } else {
+        } else if self.side == 0 {
             draw_config_strip(w, app, dock_r, height - 15, &mut self.hits);
+        }
+        if self.side > 0 {
+            v := &app.voice;
+            iy := btn_y - 1;
+            _ := icon(w, &mut self.hits, 16, iy, HINT_NOTES, "", "Call notes", false);
+            _ := icon(w, &mut self.hits, 58, iy, HINT_RECORD, "", "Record the screen", false);
+            _ := icon(w, &mut self.hits, 100, iy, HINT_CODE, "</>", if v.code { "Hide the code" } else { "Show the code live" }, v.code);
+            plus := icon(w, &mut self.hits, 142, iy, HINT_NONE, "", "Add a file", false);
+            if !app.pending { self.hits.attach = plus; }
+            _ := icon(w, &mut self.hits, span - 176, iy, HINT_VOICE, if v.mute { "" } else { "" }, if v.mute { "Turn my voice on" } else { "Turn my voice off" }, v.mute);
+            _ := icon(w, &mut self.hits, span - 134, iy, HINT_TYPING, "", if v.typing { "Talk by voice again" } else { "Type only" }, v.typing);
+            _ := icon(w, &mut self.hits, span - 92, iy, HINT_TALK, if v.talk == ui_shards::TALK_SPEAKING { "" } else { "" },
+                if v.talk == ui_shards::TALK_SPEAKING { "Stop talking" } else if v.talk == ui_shards::TALK_LISTENING { "Send what I said" } else { "Talk" }, v.talk == ui_shards::TALK_LISTENING);
         }
         if has_app_bar { bottom - 34 } else { bottom }
     }
@@ -1328,7 +1459,7 @@ impl Composer {
     }
 
     fn text_origin_x(&self) -> i64 {
-        self.left + (if self.runtime.len() > 0 { 3.i64() } else { 34.i64() })
+        self.left + (if self.runtime.len() > 0 || self.side > 0 { 3.i64() } else { 34.i64() })
     }
 
     pub fn pointer(&self, app: &ui_sessions::Browser, x: i64, y: i64) -> ui_window::Pointer {

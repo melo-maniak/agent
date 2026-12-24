@@ -1,0 +1,295 @@
+module ui_orb;
+use borg_proto;
+use ui_sessions;
+use ui_shards;
+use ui_transcript;
+use ui_window;
+
+// The turning 4D shape beside the status row. Every step has its own shape and colour:
+//   ready      silver  16-cell          listening  red     3,4-duoprism
+//   thinking   purple  Hopf rings       reading    green   24-cell
+//   writing    blue    tesseract        running    teal    Clifford torus
+//   speaking   orange  3-sphere
+pub const READY: u64 = 0;
+pub const THINK: u64 = 1;
+pub const READ: u64 = 2;
+pub const CODE: u64 = 3;
+pub const RUN: u64 = 4;
+pub const LISTEN: u64 = 5;
+pub const SPEAK: u64 = 6;
+
+const TAU: f64 = 6.283185307179586;
+const MORPH_S: f64 = 0.7;
+
+pub fn name(step: u64) -> string {
+    text := if step == THINK { "thinking" } else if step == READ { "reading" } else if step == CODE { "writing code" }
+    else if step == RUN { "running" } else if step == LISTEN { "listening" } else if step == SPEAK { "speaking" } else { "ready" };
+    text.to_string()
+}
+
+pub fn color(step: u64) -> u32 {
+    if step == THINK { 0xb45cff } else if step == READ { 0x3fd68a } else if step == CODE { 0x4da3ff }
+    else if step == RUN { 0x2fd0c8 } else if step == LISTEN { 0xff4d4d } else if step == SPEAK { 0xff9a1f } else { 0xc8ccd2 }
+}
+
+// His voice and Borg's come first, then what the newest action does.
+pub fn step(app: &ui_sessions::Browser) -> u64 {
+    if app.voice.talk == ui_shards::TALK_LISTENING { return LISTEN; }
+    if app.voice.talk == ui_shards::TALK_SPEAKING { return SPEAK; }
+    if !app.running { return READY; }
+    mut i := app.transcript.len();
+    while i > 0 {
+        i -= 1;
+        m := app.transcript.view(i);
+        if m.language != "tool" && m.language != "diff" { break; }
+        if m.is_foreground_running_tool() { return action(m); }
+    }
+    THINK
+}
+
+fn has(text: &str, words: &[&str]) -> bool {
+    for w in words { if text.find(w).is_some() { return true; } }
+    false
+}
+
+fn action(m: &ui_transcript::Message) -> u64 {
+    tool := ui_transcript::to_lower_ascii(&m.raw_tool);
+    if has(&tool, &["edit", "write", "patch"]) { return CODE; }
+    if has(&tool, &["plan", "goal", "message", "agent", "wait"]) { return THINK; }
+    if has(&tool, &["read", "search", "list", "find", "grep", "glob", "query", "image", "lsp", "fetch", "inspect"]) { return READ; }
+    // A command still being typed is code; once it is started it runs.
+    if m.status == borg_proto::TOOL_STATUS_PENDING { CODE } else { RUN }
+}
+
+struct Shape { v: []f64, e: []u64 }
+
+// Joins the corners that lie `near` or `also` apart (squared), then scales.
+fn solid(corners: []f64, near: f64, also: f64, scale: f64) -> Shape {
+    mut e := []u64();
+    n := corners.len() / 4;
+    for i in n {
+        for j in (i + 1)..n {
+            mut d := 0.0;
+            for k in 4 {
+                q := corners[i * 4 + k] - corners[j * 4 + k];
+                d += q * q;
+            }
+            if (d - near).abs() < 0.01 || (d - also).abs() < 0.01 { e.push(i); e.push(j); }
+        }
+    }
+    mut v := []f64();
+    for c in corners { v.push(c * scale); }
+    Shape { v, e }
+}
+
+// One circle in 4D: centre + a cos t + b sin t, given as twelve numbers.
+fn ring(s: &mut Shape, p: []f64) {
+    base := s.v.len() / 4;
+    for i in 36 {
+        t := TAU * i.f64() / 36.0;
+        for k in 4 { s.v.push((p[k] + p[4 + k] * t.cos() + p[8 + k] * t.sin()) * 0.95); }
+        s.e.push(base + i);
+        s.e.push(base + (i + 1) % 36);
+    }
+}
+
+fn shapes() -> []Shape {
+    mut cell16 := []f64();
+    for i in 4 {
+        for s in [1.0, -1.0] {
+            for k in 4 { cell16.push(if k == i { s } else { 0.0 }); }
+        }
+    }
+    mut tess := []f64();
+    for i in 16 {
+        for k in 4 { tess.push(if ((i >> k) & 1) == 1 { 1.0 } else { -1.0 }); }
+    }
+    mut cell24 := []f64();
+    for i in 4 {
+        for j in (i + 1)..4 {
+            for a in [1.0, -1.0] {
+                for b in [1.0, -1.0] {
+                    for k in 4 { cell24.push(if k == i { a } else if k == j { b } else { 0.0 }); }
+                }
+            }
+        }
+    }
+    mut prism := []f64();
+    for i in 3 {
+        for j in 4 {
+            a := TAU * i.f64() / 3.0;
+            b := TAU * j.f64() / 4.0;
+            prism.push(a.cos()); prism.push(a.sin()); prism.push(b.cos()); prism.push(b.sin());
+        }
+    }
+    mut torus := Shape { v: []f64(), e: []u64() };
+    r := 0.7071;
+    for j in 8 {
+        b := TAU * j.f64() / 8.0;
+        ring(&mut torus, []f64[0.0, 0.0, r * b.cos(), r * b.sin(), r, 0.0, 0.0, 0.0, 0.0, r, 0.0, 0.0]);
+        ring(&mut torus, []f64[r * b.cos(), r * b.sin(), 0.0, 0.0, 0.0, 0.0, r, 0.0, 0.0, 0.0, 0.0, r]);
+    }
+    mut hopf := Shape { v: []f64(), e: []u64() };
+    for et in [0.45, 0.78, 1.1] {
+        for j in 6 {
+            ph := TAU * j.f64() / 6.0 + et;
+            c := et.cos();
+            s := et.sin();
+            ring(&mut hopf, []f64[0.0, 0.0, 0.0, 0.0, c, 0.0, s * ph.cos(), s * ph.sin(), 0.0, c, 0.0 - s * ph.sin(), s * ph.cos()]);
+        }
+    }
+    mut glome := Shape { v: []f64(), e: []u64() };
+    for k in [-0.6, 0.0, 0.6] {
+        q := (1.0 - k * k).sqrt();
+        ring(&mut glome, []f64[0.0, 0.0, k, 0.0, q, 0.0, 0.0, 0.0, 0.0, q, 0.0, 0.0]);
+        ring(&mut glome, []f64[0.0, 0.0, 0.0, k, q, 0.0, 0.0, 0.0, 0.0, 0.0, q, 0.0]);
+        ring(&mut glome, []f64[k, 0.0, 0.0, 0.0, 0.0, q, 0.0, 0.0, 0.0, 0.0, 0.0, q]);
+    }
+    // In the order of the steps above.
+    mut out := []Shape();
+    out.push(solid(cell16, 2.0, 2.0, 1.05));
+    out.push(hopf);
+    out.push(solid(cell24, 2.0, 2.0, 0.74));
+    out.push(solid(tess, 4.0, 4.0, 0.62));
+    out.push(torus);
+    out.push(solid(prism, 2.0, 3.0, 0.72));
+    out.push(glome);
+    out
+}
+
+// Draws one turned shape into the coverage picture; the brightest line wins, so crossings stay even.
+fn wire(cover: &mut []u8, px: i64, s: &Shape, t: f64, radius: f64, line: f64, glow: f64, strength: f64) {
+    ca := (t * 0.7).cos();
+    sa := (t * 0.7).sin();
+    cb := (t * 0.45).cos();
+    sb := (t * 0.45).sin();
+    cc := (t * 0.3).cos();
+    sc := (t * 0.3).sin();
+    cd := (t * 0.21).cos();
+    sd := (t * 0.21).sin();
+    mid := px.f64() * 0.5;
+    mut p := []f64();
+    for i in (s.v.len() / 4) {
+        x := s.v[i * 4] * ca - s.v[i * 4 + 3] * sa;
+        w := s.v[i * 4] * sa + s.v[i * 4 + 3] * ca;
+        y := s.v[i * 4 + 1] * cb - s.v[i * 4 + 2] * sb;
+        z := s.v[i * 4 + 1] * sb + s.v[i * 4 + 2] * cb;
+        z2 := z * cc - w * sc;
+        w2 := z * sc + w * cc;
+        k := 1.55 * radius / (2.4 - w2);
+        p.push(mid + (x * cd - z2 * sd) * k);
+        p.push(mid + y * k);
+    }
+    reach := glow + 1.0;
+    mut i: u64 = 0;
+    while i + 1 < s.e.len() {
+        ax := p[s.e[i] * 2];
+        ay := p[s.e[i] * 2 + 1];
+        bx := p[s.e[i + 1] * 2];
+        by := p[s.e[i + 1] * 2 + 1];
+        i += 2;
+        dx := bx - ax;
+        dy := by - ay;
+        len2 := (dx * dx + dy * dy).max(0.0001);
+        x0 := (ax.min(bx) - reach).round().i64().max(0);
+        x1 := (ax.max(bx) + reach).round().i64().min(px - 1);
+        y1 := (ay.max(by) + reach).round().i64().min(px - 1);
+        mut yy := (ay.min(by) - reach).round().i64().max(0);
+        while yy <= y1 {
+            mut xx := x0;
+            while xx <= x1 {
+                qx := xx.f64() + 0.5 - ax;
+                qy := yy.f64() + 0.5 - ay;
+                u := ((qx * dx + qy * dy) / len2).clamp(0.0, 1.0);
+                ex := qx - u * dx;
+                ey := qy - u * dy;
+                d := (ex * ex + ey * ey).sqrt();
+                if d < reach {
+                    c := (line + 0.5 - d).clamp(0.0, 1.0).max((glow + 0.5 - d).clamp(0.0, 1.0) * 0.18) * strength;
+                    v := (c * 255.0).round().i64().clamp(0, 255).u8();
+                    at := (yy * px + xx).u64();
+                    if cover[at] < v { cover[at] = v; }
+                }
+                xx += 1;
+            }
+            yy += 1;
+        }
+    }
+}
+
+pub struct Orb {
+    shapes: []Shape = [],
+    was: u64 = 0,
+    now: u64 = 0,
+    since_ns: u64 = 0,
+    last_ns: u64 = 0,
+    turn: f64 = 0.0,
+    rate: f64 = 1.0,
+    r: f64 = 200.0,
+    g: f64 = 204.0,
+    b: f64 = 210.0
+}
+
+pub fn new() -> Orb { Orb { .. } }
+
+impl Orb {
+    pub fn paint(&mut self, w: &mut ui_window::Window, step: u64, x: i64, y: i64, radius: f64) {
+        now := ui_window::ticks();
+        if self.shapes.len() == 0 {
+            self.shapes = shapes();
+            self.last_ns = now;
+        }
+        dt := (now.saturating_sub(self.last_ns).f64() / 1000000000.0).min(0.1);
+        self.last_ns = now;
+        mut f := (now.saturating_sub(self.since_ns).f64() / 1000000000.0 / MORPH_S).min(1.0);
+        if step != self.now {
+            // Changed again half way: go on from the shape that is more visible.
+            if f > 0.5 { self.was = self.now; }
+            self.now = step;
+            self.since_ns = now;
+            f = 0.0;
+        }
+        ease := f * f * (3.0 - 2.0 * f);
+        speed := if step == READY { 0.9 } else if step == LISTEN { 1.3 } else if step == SPEAK { 1.5 } else { 2.2 };
+        self.rate += (speed - self.rate) * (dt * 3.0).min(1.0);
+        self.turn += dt * self.rate;
+
+        // Colours glide; ready has a slow silver sheen.
+        sheen := 0.5 + 0.5 * (now.f64() / 1000000000.0 * 1.3).sin();
+        rgb := color(step);
+        glide := 1.0 - (0.0 - dt / 0.22).exp();
+        tr := if step == READY { 170.0 + 85.0 * sheen } else { ((rgb >> 16) & 255).f64() };
+        tg := if step == READY { 180.0 + 75.0 * sheen } else { ((rgb >> 8) & 255).f64() };
+        tb := if step == READY { 196.0 + 59.0 * sheen } else { (rgb & 255).f64() };
+        self.r += (tr - self.r) * glide;
+        self.g += (tg - self.g) * glide;
+        self.b += (tb - self.b) * glide;
+        tint := (self.r.round().i64().clamp(0, 255) * 65536 + self.g.round().i64().clamp(0, 255) * 256 + self.b.round().i64().clamp(0, 255)).u32();
+
+        s := w.scale;
+        px := (radius * 2.5 * s).round().i64() + 2;
+        mut cover := []u8[0; (px * px).u64()];
+        mid := px.f64() * 0.5;
+        halo := radius * 1.15 * s;
+        mut yy: i64 = 0;
+        while yy < px {
+            mut xx: i64 = 0;
+            while xx < px {
+                ex := xx.f64() + 0.5 - mid;
+                ey := yy.f64() + 0.5 - mid;
+                d := (ex * ex + ey * ey).sqrt();
+                if d < halo { cover[(yy * px + xx).u64()] = (24.0 * (1.0 - d / halo)).round().i64().clamp(0, 255).u8(); }
+                xx += 1;
+            }
+            yy += 1;
+        }
+        thin := (radius / 40.0).clamp(0.55, 1.0) * s;
+        if ease < 1.0 && self.was != self.now {
+            wire(&mut cover, px, &self.shapes[self.was], self.turn, radius * s, thin * 0.4, thin * 1.2, 0.9 * (1.0 - ease));
+            wire(&mut cover, px, &self.shapes[self.now], self.turn, radius * s, thin * 0.4, thin * 1.2, 0.9 * ease);
+        } else {
+            wire(&mut cover, px, &self.shapes[self.now], self.turn, radius * s, thin * 0.4, thin * 1.2, 0.9);
+        }
+        w.moving_mask(&cover, px, x, y, tint);
+    }
+}

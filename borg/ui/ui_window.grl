@@ -43,7 +43,13 @@ extern "C" lib "grail_wl" fn gui_wl_scale(w: u64) -> f32;
 extern "C" lib "grail_wl" fn gui_wl_focused(w: u64) -> i32;
 @if target.os == .windows {
     extern "C" lib "grail_wl" fn gui_wl_alert(w: u64, title: CPtr, body: CPtr, sound: i32);
+    $c struct WinRect { left: i32, top: i32, right: i32, bottom: i32 }
     extern "C" lib "user32" fn SetPropA(hwnd: u64, name: CStr, value: u64) -> i32;
+    extern "C" lib "user32" fn ShowWindow(hwnd: u64, cmd: i32) -> i32;
+    extern "C" lib "user32" fn IsZoomed(hwnd: u64) -> i32;
+    extern "C" lib "user32" fn IsIconic(hwnd: u64) -> i32;
+    extern "C" lib "user32" fn SystemParametersInfoA(action: u32, param: u32, out: &mut WinRect, flags: u32) -> i32;
+    extern "C" lib "user32" fn SetWindowPos(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
 }
 extern "C" lib "grail_wl" fn gui_wl_pointer_x(w: u64) -> f32;
 extern "C" lib "grail_wl" fn gui_wl_pointer_y(w: u64) -> f32;
@@ -454,6 +460,11 @@ pub struct Window {
     cells: Atlas = Atlas { .. },
     logo_image: Image = Image { .. },
     symbols: []u8 = [],
+    icons: []u8 = [],
+    moving: u32 = 0,
+    moving_px: i64 = 0,
+    // Beside the sphere app: only the 4D shape turns, and greys are lifted for the see-through glass.
+    pub calm: bool = false,
     pointer: Pointer = .Default,
     wl: u64,
     vk: u64,
@@ -489,6 +500,17 @@ pub struct Window {
     font: []u8, mono: []u8, fallback: []u8, rtl: []u8, emoji: []u8,
     labels: []Label, label_buckets: []u32 = [], next: u64 = 0,
     widths: []WidthEntry = [], width_buckets: []u32 = [], width_next: u64 = 0
+}
+
+// Greys lose contrast on see-through glass: move them half way to a light grey. Colours stay.
+fn lifted(rgb: u32) -> u32 {
+    r := (rgb >> 16) & 255;
+    g := (rgb >> 8) & 255;
+    b := rgb & 255;
+    top := r.max(g).max(b);
+    if top >= 216 || top < 96 || top - r.min(g).min(b) > 40 { return rgb; }
+    up := (216 - top) / 2;
+    ((r + up) << 16) | ((g + up) << 8) | (b + up)
 }
 
 fn env_truthy(name: &str) -> bool {
@@ -709,19 +731,72 @@ impl Window {
                 labels: []
             };
             w.symbols = ui_fonts::read(b"C:/Windows/Fonts/seguisym.ttf");
+            w.icons = ui_fonts::read(b"C:/Windows/Fonts/SegoeIcons.ttf");
             w.logo_image = w.decode(&(fs::read(&fs::join(&borg_paths::dir_of(&process::executable()), b"borg-logo.png").bytes) ?? []u8()), false);
             Some(w)
         }
     }
 
-    // Free width left of the status row for the sphere app's 4D shape; BorgDock tells that app how high the composer is.
-    pub fn orb_slot(&self, dock_y: i64) -> i64 {
-        mut slot: i64 = 0;
+    // The sphere app colours the glow round the screen like the step shown here.
+    pub fn tell_step(&self, step: u64) {
+        @if target.os == .windows { _ := unsafe { SetPropA(gui_wl_surface(self.wl), b"BorgStep\0".cstr(), step) }; }
+    }
+
+    pub fn minimised(&self) -> bool {
+        mut yes := false;
+        @if target.os == .windows { yes = unsafe { IsIconic(gui_wl_surface(self.wl)) != 0 }; }
+        yes
+    }
+
+    // 1 small, 2 medium, 3 full screen.
+    pub fn size(&self) -> u64 {
+        mut n: u64 = if self.width < 880 { 1 } else { 2 };
         @if target.os == .windows {
-            _ := unsafe { SetPropA(gui_wl_surface(self.wl), b"BorgDock\0".cstr(), (self.height - dock_y).max(0).u64()) };
-            slot = 48;
+            zoomed := unsafe { IsZoomed(gui_wl_surface(self.wl)) != 0 };
+            if zoomed { n = 3; }
         }
-        slot
+        n
+    }
+
+    // 0 only the particle circle: the window folds into the sphere app.
+    pub fn set_size(&self, n: u64) {
+        @if target.os == .windows {
+            unsafe {
+                hwnd := gui_wl_surface(self.wl);
+                if n == 0 || n == 3 {
+                    _ := ShowWindow(hwnd, if n == 0 { 6 } else { 3 });
+                    return;
+                }
+                if IsZoomed(hwnd) != 0 { _ := ShowWindow(hwnd, 9); }
+                mut r := WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+                if SystemParametersInfoA(48, 0, &mut r, 0) == 0 { return; }
+                aw := (r.right - r.left).i64();
+                ah := (r.bottom - r.top).i64();
+                cw := if n == 1 { (660.0 * self.scale).round().i64().min(aw) } else { aw * 86 / 100 };
+                ch := if n == 1 { (560.0 * self.scale).round().i64().min(ah) } else { ah * 88 / 100 };
+                _ := SetWindowPos(hwnd, 0, r.left + ((aw - cw) / 2).i32(), r.top + ((ah - ch) / 2).i32(), cw.i32(), ch.i32(), 0x14);
+            }
+        }
+    }
+
+    // A small picture that changes every frame (the 4D shape), centred on x, y and tinted here.
+    pub fn moving_mask(&mut self, cover: &[u8], px: i64, x: i64, y: i64, rgb: u32) {
+        mut rgba := []u8[255; cover.len() * 4];
+        for i in cover.len() { rgba[i * 4 + 3] = cover[i]; }
+        s := self.scale;
+        (cx, cy, cw, ch) := self.active_clip();
+        unsafe {
+            if self.moving_px != px {
+                if self.moving != 0 { gui_vk_destroy_texture(self.vk, self.moving); }
+                self.moving = gui_vk_create_texture(self.vk, px.u32(), px.u32(), rgba.cptr());
+                self.moving_px = px;
+            } else if self.moving != 0 {
+                _ := gui_vk_update_texture(self.vk, self.moving, 0, 0, px.u32(), px.u32(), rgba.cptr());
+            }
+            if self.moving == 0 { return; }
+            gui_vk_push_glyph(self.vk, self.layer, ((x.f64() * s).round() - (px / 2).f64()).f32(), ((y.f64() * s).round() - (px / 2).f64()).f32(),
+                px.f32(), px.f32(), cx, cy, cw, ch, 0.0, 0.0, 1.0, 1.0, self.moving, rgb, self.text_alpha, 0, 1);
+        }
     }
 
     // Square app logo; false when the picture is not installed beside the program.
@@ -741,6 +816,7 @@ impl Window {
         if self.symbols.len() > 0 {
             for (_, c) in text.char_indices() {
                 u := c.u32();
+                if u >= 0xe700 && u <= 0xf8ff && self.icons.len() > 0 { return &self.icons; }
                 if u == 0x2298 || u == 0x26a0 || u == 0x2713 || u == 0x2717 || (u >= 0x25a0 && u <= 0x25ff) { return &self.symbols; }
             }
         }
@@ -917,6 +993,10 @@ impl Window {
     // Smooth 60 fps native GPU anti-aliased Liquid Glass comet-ring spinner.
     pub fn spinner(&self, x: i64, y: i64, rgb: u32, alpha: f64) {
         if alpha <= 0.01 { return; }
+        if self.calm {
+            self.pill(ui_geometry::Rect { x: x + 2, y: y + 2, w: 5, h: 5 }, rgb, alpha, rgb, alpha, 0, 0.0);
+            return;
+        }
         s := self.scale.f32();
         (clip_x, clip_y, clip_w, clip_h) := self.active_clip();
         phase := (((ticks() % 920_000_000).f64() / 920_000_000.0) * 6.28318530718).f32();
@@ -1321,7 +1401,7 @@ impl Window {
         if text.len() == 0 { return true; }
         if width <= 0 { return false; }
         i := self.label_slot_opts(text, size, weight, code, tabular) ?? return false;
-        self.blit(i, x + self.origin_x, baseline, width, rgb)
+        self.blit(i, x + self.origin_x, baseline, width, if self.calm { lifted(rgb) } else { rgb })
     }
 
     fn rebuild_width_buckets(&mut self) {

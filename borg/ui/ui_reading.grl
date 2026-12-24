@@ -16,6 +16,7 @@ const TOP_Y: i64 = 54;
 const TAIL_PAD: i64 = 18;
 const ACTION_VIEWPORT_MAX: u64 = 8;
 const PI_PREVIEW_LINES: u64 = 10;
+const CODE_ROWS: u64 = 16;
 
 struct Row {
     block: u64, start: u64, part: u64 = 0, part_row: u64 = 0, text: string, heading: bool, user: bool, code: bool,
@@ -51,6 +52,8 @@ struct Row {
     section_hdr: bool = false,
     inspector_body: bool = false,
     pi_stream: bool = false,
+    live_code: bool = false,
+    num: string = "".to_string(),
     is_thinking: bool = false,
     is_agent_msg: bool = false,
     is_peer_msg: bool = false,
@@ -344,6 +347,54 @@ fn append(rows: &mut []Row, w: &mut ui_window::Window, t: &ui_transcript::Transc
     }
 }
 
+// The code of one action right under its title: orange, numbered, growing while it is written.
+fn append_live_code(rows: &mut []Row, w: &mut ui_window::Window, msg: &ui_transcript::Message, head: u64, total: u64, offset: u64, visible: u64, width: i64) {
+    text := msg.live_code();
+    b := text.bytes();
+    mut lines := [][]u8();
+    mut at: u64 = 0;
+    while at <= b.len() {
+        mut stop := at;
+        while stop < b.len() && b[stop] != 10 { stop += 1; }
+        mut end := stop;
+        while end > at && (b[end - 1] == 13 || b[end - 1] == 32) { end -= 1; }
+        lines.push(b[at..end].to_vec());
+        if stop >= b.len() { break; }
+        at = stop + 1;
+    }
+    while lines.len() > 0 && lines[lines.len() - 1].len() == 0 { lines.pop(); }
+    writing := msg.status == borg_proto::TOOL_STATUS_PENDING;
+    n := lines.len();
+    // Being written: follow the newest lines. Finished: show the start.
+    mut i: u64 = 0;
+    if writing { i = n.saturating_sub(CODE_ROWS); }
+    style := ui_type::Style { px: 14.0 * w.scale, weight: 400.0, tabular: false };
+    wrap := (width - 88).max(80).f64() * w.scale;
+    mut out := []Row();
+    while i < n && (writing || out.len() < CODE_ROWS) {
+        line := lines[i].to_vec();
+        segs := w.layout(true, &line, style, wrap);
+        mut k: u64 = 0;
+        loop {
+            seg := if k < segs.len() { line[segs[k].start..segs[k].end].to_text_lossy() } else { line[0..line.len().min(512)].to_text_lossy() };
+            num := if k == 0 { f"{i + 1}" } else { "".to_string() };
+            out.push(Row { block: msg.block_id, start: 1, text: seg, heading: false, user: false, code: true, h: 20,
+                pi_stream: true, live_code: true, num,
+                group_head: head, group_total: total, group_offset: offset, group_visible: visible, .. });
+            k += 1;
+            if k >= segs.len() { break; }
+        }
+        i += 1;
+    }
+    while writing && out.len() > CODE_ROWS { out.remove(0); }
+    if i < n {
+        out.push(Row { block: msg.block_id, start: 1, text: f"… {n - i} more lines", heading: false, user: false, code: true, h: 20,
+            pi_stream: true, live_code: true, tint: 0x8a909c,
+            group_head: head, group_total: total, group_offset: offset, group_visible: visible, .. });
+    }
+    for r in out { rows.push(r); }
+}
+
 fn append_inner(rows: &mut []Row, w: &mut ui_window::Window, t: &ui_transcript::Transcript, idx: u64, part: u64, width: i64, collapsed: &[u64], scrolls: &[GroupScroll], stream_tools: bool) {
     msg := t.view(idx);
     if msg.language == "compaction" {
@@ -509,7 +560,7 @@ fn append_inner(rows: &mut []Row, w: &mut ui_window::Window, t: &ui_transcript::
             head_blk := t.view(grp_start).block_id;
             n_act := grp_end - grp_start;
             pos := idx - grp_start;
-            win_vis := n_act.min(ACTION_VIEWPORT_MAX);
+            win_vis := if t.show_code { n_act } else { n_act.min(ACTION_VIEWPORT_MAX) };
             max_off := n_act - win_vis;
             off := group_scroll_offset(scrolls, head_blk, max_off);
             grp_tag_head = head_blk;
@@ -603,6 +654,9 @@ fn append_inner(rows: &mut []Row, w: &mut ui_window::Window, t: &ui_transcript::
                     is_thinking: is_th, is_agent_msg: is_am, is_peer_msg: is_pm, tool_status: msg.status,
                     tool_expanded: msg.expanded, tool_name: tname, tool_summary: tsum, tool_meta: tmeta, tint: 0x7d7378, ..
                 });
+                if t.show_code && !msg.expanded && !is_th && !is_am && !is_pm {
+                    append_live_code(rows, w, msg, head_blk, n_act, off, win_vis, width);
+                }
             } else if n_act >= 2 && (grp_collapsed || pos < off || pos >= off + win_vis) {
                 return;
             }
@@ -621,7 +675,7 @@ fn append_inner(rows: &mut []Row, w: &mut ui_window::Window, t: &ui_transcript::
             rows.push(Row { code: false, block: msg.block_id, start: 0, text: f"{prefix}  {msg.detail}",
                 heading: true, user: false, tint, toggle: goal, .. });
         }
-        pi_live_stream = !goal && !notice && stream_tools && !msg.expanded && (msg.status == borg_proto::TOOL_STATUS_PENDING) && (msg.text.len() > 0);
+        pi_live_stream = !goal && !notice && stream_tools && !t.show_code && !msg.expanded && (msg.status == borg_proto::TOOL_STATUS_PENDING) && (msg.text.len() > 0);
         if !msg.expanded && !pi_live_stream && !goal && !notice { return; }
     }
     if msg.image_rows > 0 {
@@ -3261,7 +3315,11 @@ impl Reader {
             } else if row.md_hr {
                 w.fill_alpha(ui_geometry::Rect { x: left, y: row_top + 7, w: width, h: 1 }, 0xffffff, 0.08 * fade);
             } else if row.code {
-                if row.inspector_body {
+                if row.live_code {
+                    w.code(left + 16, y, 40, &row.num, 0x7b828e);
+                    w.fill_alpha(ui_geometry::Rect { x: left + 54, y: row_top, w: 1, h: row.h }, 0xffffff, 0.20 * fade);
+                    w.code(left + 62, y, (width - 84).max(40), &row.text, if row.tint != 0 { row.tint } else { 0xff9f43 });
+                } else if row.inspector_body {
                     w.code(left + 16, y, (width - 32).max(40), &row.text, if row.tint == 0 { 0xdfd5d4 } else { row.tint });
                 } else if row.group_head != 0 {
                     ccol: u32 = if row.tint != 0 { row.tint } else if row.pi_stream { 0xc8bfc3 } else { 0xdfd5d4 };

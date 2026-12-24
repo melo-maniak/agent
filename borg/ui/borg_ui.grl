@@ -11,6 +11,7 @@ use ui_edit;
 use ui_geometry;
 use ui_rows;
 use ui_reading;
+use ui_orb;
 use ui_sessions;
 use ui_bg;
 use ui_goal;
@@ -213,6 +214,48 @@ fn draw_restart(w: &mut ui_window::Window, right: i64, y: i64, shown: f64) -> ui
     w.set_text_alpha(1.0);
     w.describe(.Button, "Restart UI to finish updating", "", false, r.x, r.y, r.w, r.h);
     r
+}
+
+// Top right: particle circle, small, medium, full screen.
+fn size_rect(width: i64, i: i64) -> ui_geometry::Rect { rect(width - 144 + i * 32, 14, 30, 32) }
+
+fn draw_sizes(w: &mut ui_window::Window) {
+    (px, py) := w.pointer_pos();
+    now := w.size().i64();
+    names := ["Only the particle circle", "Small", "Medium", "Full screen"];
+    mut i: i64 = 0;
+    while i < 4 {
+        r := size_rect(w.width, i);
+        hov := px > 0.0 && py > 0.0 && ui_geometry::contains(r, px.i64(), py.i64());
+        if hov { w.pill(r, 0xffffff, 0.12, 0xffffff, 0.07, 0xffffff, 0.22); }
+        col: u32 = if i == now { 0xff9f43 } else if hov { 0xffffff } else { 0xc8ccd2 };
+        cx := r.x + 15;
+        cy := r.y + 16;
+        if i == 0 {
+            w.pill(rect(cx - 4, cy - 4, 8, 8), col, 0.35, col, 0.35, col, 0.95);
+        } else {
+            hw := 2 + i * 2;
+            hh := 1 + i * 2;
+            w.card(rect(cx - hw, cy - hh, hw * 2, hh * 2), 2.0, 3.0, 1.3, col, 0.04, col, 0.04, col, 0.95);
+        }
+        if hov {
+            tw := w.label_width(names[i.u64()], 12.0, 500.0) ?? 60;
+            t := rect((cx - tw / 2 - 9).min(w.width - tw - 26), r.y + 38, tw + 18, 24);
+            w.card(t, 7.0, 3.0, 1.0, 0x1b161b, 0.98, 0x151116, 0.98, 0xffffff, 0.16);
+            w.label(t.x + 9, t.y + 16, tw + 4, names[i.u64()], 0xf6ede8, 12.0, 500.0);
+        }
+        w.describe(.Button, names[i.u64()], "", i == now, r.x, r.y, r.w, r.h);
+        i += 1;
+    }
+}
+
+fn hit_size(width: i64, x: i64, y: i64) -> u64 {
+    mut i: i64 = 0;
+    while i < 4 {
+        if ui_geometry::contains(size_rect(width, i), x, y) { return i.u64(); }
+        i += 1;
+    }
+    u64::MAX
 }
 
 fn draw(w: &mut ui_window::Window, app: &ui_sessions::Browser, search: &mut ui_switch::Search,
@@ -648,6 +691,9 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
     boot_ns := ui_window::ticks();
     mut last_stamp_ns := boot_ns;
     mut update_ready := false;
+    mut orb := ui_orb::new();
+    mut voice_ns: u64 = 0;
+    mut last_size: u64 = 0;
     mut restore := load_hot_restore();
     mut reading := false;
     mut opening := false;
@@ -727,6 +773,27 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
             cur_st := ui_window::exe_stamp();
             if cur_st != 0 && cur_st != boot_stamp {
                 update_ready = true;
+                app.dirty = true;
+            }
+        }
+        // The sphere app's side: voice, switches, usage.
+        if now_hot_ns.saturating_sub(voice_ns) >= 120_000_000 {
+            voice_ns = now_hot_ns;
+            if app.voice.poll() { app.dirty = true; }
+            w.calm = app.voice.on;
+            if app.voice.on {
+                if last_size == 0 {
+                    last_size = ui_shards::saved_size();
+                    w.set_size(last_size);
+                } else if !w.minimised() && w.size() != last_size {
+                    last_size = w.size();
+                    ui_shards::save_size(last_size);
+                }
+            }
+            show := app.voice.on && app.voice.code;
+            if app.transcript.show_code != show {
+                app.transcript.show_code = show;
+                app.transcript.revision += 1;
                 app.dirty = true;
             }
         }
@@ -903,6 +970,11 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                         cell.paint(w, app, true, width, false, btn_t, btn_b, caret_c, btn_brd);
                     } else {
                         drafts[draft].paint(w, app, reader.target == 0, chat, team_pop.open(), btn_t, btn_b, caret_c, btn_brd);
+                        if w.calm {
+                            step := ui_orb::step(app);
+                            w.tell_step(step);
+                            orb.paint(w, step, 44, drafts[draft].hits.popover_y + 9, if width >= 880 { 19.0 } else { 16.0 });
+                        }
                     }
                 }
 
@@ -941,6 +1013,10 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 w.describe(.Button, if in_tool { "Back to transcript" } else if app.focused_subagent { "Back to Director" } else { "Sessions" }, "", false, back_rect.x, back_rect.y, back_rect.w, back_rect.h);
 
                 mut right_cursor := width - 16;
+                if w.calm {
+                    draw_sizes(w);
+                    right_cursor = width - 152;
+                }
                 hdr_review_rect = rect(0, 0, 0, 0);
                 hdr_reload_rect = rect(0, 0, 0, 0);
 
@@ -1053,6 +1129,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 }
             }
         }
+        orb_anim := reading && w.calm && !editing && !w.minimised();
         spinner_anim := (reading && (app.running || app.compacting || app.transcript.has_active_tool() || app.transcript.has_active_compaction() || !app.live)) || resume_running;
         pulse_anim := reading && app.dict_state == 1;
         anim_active := picker.animating() || goal_pop.animating() || plan_pop.animating() || bg_pop.animating() || settings.animating() || team_pop.animating() || reader.chevron_animating() || list_anim || w.fading || mode_glow.active();
@@ -1062,10 +1139,11 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
             else if anim_active { app.wait_ms().min(14) }
             else if pulse_anim { app.wait_ms().min(33) }
             else if spinner_anim { app.wait_ms().min(16) }
+            else if orb_anim { app.wait_ms().min(28) }
             else if reading && shards.shown { app.wait_ms().min(500) }
             else if !update_ready { app.wait_ms().min(2000) } // keep looking for an installed update
             else { app.wait_ms() };
-        if (pulse_anim || spinner_anim) && !app.dirty { app.dirty = true; }
+        if (pulse_anim || spinner_anim || orb_anim) && !app.dirty { app.dirty = true; }
         Some(event) := ui_window::wait(ms) else { burst = 0; continue; };
         mut e := event;
         if e.kind == 0x100 || e.kind == 0x210 {
@@ -1130,6 +1208,9 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
             } else if reading && !editing && !shards.contains(x, y) && hit_rect(&choice_rects, x, y) != u64::MAX {
                 shape = .Hand;
                 hkey = 5650 + hit_rect(&choice_rects, x, y);
+            } else if reading && w.calm && hit_size(w.width, x, y) != u64::MAX {
+                shape = .Hand;
+                hkey = 5640 + hit_size(w.width, x, y);
             } else if reading && !editing && (shards.contains(x, y) || ui_geometry::contains(ui_shards::button(), x, y)) {
                 sk := shards.hover_key(x, y);
                 if sk != 0 || !shards.contains(x, y) { shape = .Hand; }
@@ -1428,6 +1509,12 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                             if one { drafts[draft].submit_now(app); } else { drafts[draft].insert_text("; "); }
                         }
                     }
+                    app.dirty = true;
+                    continue;
+                }
+                sized := if w.calm { hit_size(w.width, e.x.i64(), e.y.i64()) } else { u64::MAX };
+                if sized != u64::MAX {
+                    w.set_size(sized);
                     app.dirty = true;
                     continue;
                 }
@@ -2085,6 +2172,12 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                         else if hid == ui_composer::HINT_STOP { app.stop(app.active); app.toast("Stopping turn…"); }
                         else if hid == ui_composer::HINT_STOP_CELL { app.stop_cell(app.active, app.transcript.running_cell()); }
                         else if hid == ui_composer::HINT_EDIT_CELL { editing = cell.edit(app, 0); }
+                        else if hid == ui_composer::HINT_NOTES { ui_shards::tool("meeting"); }
+                        else if hid == ui_composer::HINT_RECORD { ui_shards::tool("record"); }
+                        else if hid == ui_composer::HINT_CODE { app.voice.code = !app.voice.code; ui_shards::tool("code"); }
+                        else if hid == ui_composer::HINT_VOICE { app.voice.mute = !app.voice.mute; ui_shards::tool("mute"); }
+                        else if hid == ui_composer::HINT_TYPING { app.voice.typing = !app.voice.typing; ui_shards::tool("typeonly"); }
+                        else if hid == ui_composer::HINT_TALK { ui_shards::tool("talk"); }
                         app.dirty = true;
                         continue;
                     }

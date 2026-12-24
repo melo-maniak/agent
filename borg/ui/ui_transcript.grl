@@ -90,6 +90,32 @@ impl Message {
             || low == "exec" || low == "shell" || low == "bash" || low == "run_command" || low == "execute"
     }
 
+    // The code of this action. While it is written the arguments are JSON cut off anywhere.
+    pub fn live_code(&self) -> string {
+        b := self.tool_input.bytes();
+        if self.status != borg_proto::TOOL_STATUS_PENDING || b.trim().len() == 0 || b.trim()[0] != 123 { return self.tool_input.to_string(); }
+        for key in ["\"code\":", "\"cmd\":", "\"command\":", "\"new_text\":", "\"content\":"] {
+            Some(at) := self.tool_input.find(key) else { continue; };
+            mut i := at + key.len();
+            while i < b.len() && b[i] == 32 { i += 1; }
+            if i >= b.len() || b[i] != 34 { continue; }
+            i += 1;
+            mut out := []u8();
+            while i < b.len() && b[i] != 34 {
+                if b[i] != 92 { out.push(b[i]); i += 1; continue; }
+                if i + 1 >= b.len() { break; }
+                c := b[i + 1];
+                i += 2;
+                if c == 110 { out.push(10); }
+                else if c == 116 { out.push(32); out.push(32); }
+                else if c == 117 { out.push(63); i += 4; }
+                else if c != 114 { out.push(c); }
+            }
+            return out.to_text_lossy();
+        }
+        self.tool_input.to_string()
+    }
+
     pub fn is_background_tool(&self) -> bool {
         self.status == TOOL_STATUS_BACKGROUND
     }
@@ -314,7 +340,7 @@ fn notice_label(code: &[u8]) -> string {
     "Notice".to_string()
 }
 
-fn to_lower_ascii(raw: &str) -> string {
+pub fn to_lower_ascii(raw: &str) -> string {
     b := raw.bytes();
     mut out := []u8();
     for ch in b {
@@ -1051,6 +1077,8 @@ fn cached(id: u64, bytes: &[u8]) -> Message? {
 pub struct Transcript {
     rows: []Message,
     pub revision: u64 = 0,
+    // Show the code of every action under it (the </> button).
+    pub show_code: bool = false,
     through: u64 = 0,
     running: u64 = 0
 }
