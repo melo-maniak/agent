@@ -532,7 +532,7 @@ impl Settings {
             sel := i == self.section;
             nhov := has_ptr && ui_geometry::contains(nr, px.i64(), py.i64());
             if sel {
-                w.card(nr, 9.0, 4.0, 1.0, 0xf27d24, 0.18 * ease, 0xdc6418, 0.11 * ease, 0xffb570, 0.34 * ease);
+                w.card(nr, 9.0, 4.0, 1.0, 0xff9f43, 0.18 * ease, 0xf28a2e, 0.11 * ease, 0xffcf9e, 0.34 * ease);
             } else if nhov {
                 w.card(nr, 9.0, 4.0, 0.0, 0xffffff, 0.036 * ease, 0xffffff, 0.022 * ease, 0, 0.0);
             }
@@ -575,7 +575,7 @@ impl Settings {
                 self.opt_hits.push(HitOpt { item_idx: i, opt_idx: 0, rect: tr });
                 thov := has_ptr && ui_geometry::contains(tr, px.i64(), py.i64());
                 if it.on {
-                    w.pill(tr, 0xf27d24, (if thov { 0.92 } else { 0.80 }) * ease, 0xdc6418, (if thov { 0.88 } else { 0.76 }) * ease, 0xffb570, 0.55 * ease);
+                    w.pill(tr, 0xff9f43, (if thov { 0.92 } else { 0.80 }) * ease, 0xf28a2e, (if thov { 0.88 } else { 0.76 }) * ease, 0xffcf9e, 0.55 * ease);
                     w.pill(rect(tr.x + tw - 21, tr.y + 3, 18, 18), 0xffffff, 0.98 * ease, 0xf5ece8, 0.98 * ease, 0, 0.0);
                 } else {
                     w.pill(tr, 0xffffff, (if thov { 0.14 } else { 0.08 }) * ease, 0xffffff, (if thov { 0.10 } else { 0.05 }) * ease, 0xffffff, (if thov { 0.28 } else { 0.16 }) * ease);
@@ -595,7 +595,7 @@ impl Settings {
                     sel := oi == it.selected;
                     phov := has_ptr && ui_geometry::contains(pr, px.i64(), py.i64());
                     if sel {
-                        w.pill(pr, 0xf27d24, (if phov { 0.34 } else { 0.24 }) * ease, 0xdc6418, (if phov { 0.22 } else { 0.15 }) * ease, 0xffb570, (if phov { 0.72 } else { 0.50 }) * ease);
+                        w.pill(pr, 0xff9f43, (if phov { 0.34 } else { 0.24 }) * ease, 0xf28a2e, (if phov { 0.22 } else { 0.15 }) * ease, 0xffcf9e, (if phov { 0.72 } else { 0.50 }) * ease);
                         w.label(pr.x + 9, pr.y + 17, lw - 12, lbl, 0xfaf4f1, 12.0, 580.0);
                     } else {
                         w.pill(pr, 0xffffff, (if phov { 0.11 } else { 0.04 }) * ease, 0xffffff, (if phov { 0.07 } else { 0.025 }) * ease, 0xffffff, (if phov { 0.24 } else { 0.09 }) * ease);
@@ -610,7 +610,7 @@ impl Settings {
                 ar := rect(rr.x + rr.w - 14 - lw, rr.y + (rr.h - 28) / 2, lw, 28);
                 self.opt_hits.push(HitOpt { item_idx: i, opt_idx: 0, rect: ar });
                 ahov := has_ptr && ui_geometry::contains(ar, px.i64(), py.i64());
-                w.pill(ar, 0xf27d24, (if ahov { 0.30 } else { 0.18 }) * ease, 0xdc6418, (if ahov { 0.18 } else { 0.11 }) * ease, 0xffb570, (if ahov { 0.70 } else { 0.44 }) * ease);
+                w.pill(ar, 0xff9f43, (if ahov { 0.30 } else { 0.18 }) * ease, 0xf28a2e, (if ahov { 0.18 } else { 0.11 }) * ease, 0xffcf9e, (if ahov { 0.70 } else { 0.44 }) * ease);
                 w.label(ar.x + 11, ar.y + 18, lw - 16, &it.action_label, 0xfaf4f1, 12.5, 560.0);
                 ctrl_left = ar.x - 14;
             } else {

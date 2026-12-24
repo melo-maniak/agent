@@ -144,19 +144,19 @@ impl Review {
         by := w.height - 48;
         if self.serial != 0 {
             if ok && self.shown {
-                self.draw_btn(w, &mut bx, by, "Allow once (F10)", BTN_ALLOW_ONCE, 0xf27d24, 0xdc6418, 0xffb570, 0xfaf4f1, px, py);
+                self.draw_btn(w, &mut bx, by, "Allow once (F10)", BTN_ALLOW_ONCE, 0xff9f43, 0xf28a2e, 0xffcf9e, 0xfaf4f1, px, py);
                 self.draw_btn(w, &mut bx, by, "Allow session", BTN_ALLOW_SESSION, 0x9fcb67, 0x6ea83b, 0x9fcb67, 0xe8f5d6, px, py);
                 self.draw_btn(w, &mut bx, by, "Deny (F9)", BTN_DENY, 0xff5e6e, 0xd9384a, 0xff7b88, 0xffd6da, px, py);
             } else if ok {
-                self.draw_btn(w, &mut bx, by, "Next page (PgDn)", BTN_NEXT, 0xf27d24, 0xdc6418, 0xffb570, 0xfaf4f1, px, py);
+                self.draw_btn(w, &mut bx, by, "Next page (PgDn)", BTN_NEXT, 0xff9f43, 0xf28a2e, 0xffcf9e, 0xfaf4f1, px, py);
                 self.draw_btn(w, &mut bx, by, "Restart (Home)", BTN_RESTART, 0xffffff, 0xffffff, 0xffffff, 0xe2d8dc, px, py);
             }
             self.draw_btn(w, &mut bx, by, "Back (Esc)", BTN_BACK, 0xffffff, 0xffffff, 0xffffff, 0xcac0c4, px, py);
         } else {
             if ok && self.shown {
-                self.draw_btn(w, &mut bx, by, "Run once (F5)", BTN_RUN, 0xf27d24, 0xdc6418, 0xffb570, 0xfaf4f1, px, py);
+                self.draw_btn(w, &mut bx, by, "Run once (F5)", BTN_RUN, 0xff9f43, 0xf28a2e, 0xffcf9e, 0xfaf4f1, px, py);
             } else if ok {
-                self.draw_btn(w, &mut bx, by, "Next page (PgDn)", BTN_NEXT, 0xf27d24, 0xdc6418, 0xffb570, 0xfaf4f1, px, py);
+                self.draw_btn(w, &mut bx, by, "Next page (PgDn)", BTN_NEXT, 0xff9f43, 0xf28a2e, 0xffcf9e, 0xfaf4f1, px, py);
             }
             if ok && self.start > 0 {
                 self.draw_btn(w, &mut bx, by, "Restart (Home)", BTN_RESTART, 0xffffff, 0xffffff, 0xffffff, 0xe2d8dc, px, py);

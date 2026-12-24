@@ -1,5 +1,8 @@
 module ui_window;
 use borg_alert;
+use borg_paths;
+use fs;
+use process;
 use ffi_client;
 use strings;
 use ffi_media;
@@ -448,6 +451,7 @@ struct Fade { id: u8, value: f64, at_ns: u64 }
 
 pub struct Window {
     cells: Atlas = Atlas { .. },
+    logo_image: Image = Image { .. },
     pointer: Pointer = .Default,
     wl: u64,
     vk: u64,
@@ -702,8 +706,21 @@ impl Window {
                 font, mono, fallback: alternate(), rtl: rtl_face(), emoji: emoji_face(),
                 labels: []
             };
+            w.logo_image = w.decode(&(fs::read(&fs::join(&borg_paths::dir_of(&process::executable()), b"borg-logo.png").bytes) ?? []u8()), false);
             Some(w)
         }
+    }
+
+    // Square app logo; false when the picture is not installed beside the program.
+    pub fn logo(&self, x: i64, y: i64, size: i64) -> bool {
+        if self.logo_image.texture == 0 { return false; }
+        s := self.scale.f32();
+        (cx, cy, cw, ch) := self.active_clip();
+        unsafe {
+            gui_vk_push_glyph(self.vk, self.layer, x.f32() * s, y.f32() * s, size.f32() * s, size.f32() * s,
+                cx, cy, cw, ch, 0.0, 0.0, 1.0, 1.0, self.logo_image.texture, 0xffffff, 1.0, 1, 0);
+        }
+        true
     }
 
     pub fn layout(&self, code: bool, text: &[u8], style: ui_type::Style, width: f64) -> []ui_type::Line {

@@ -30,8 +30,8 @@ use client_html;
 
 const TEXT: u32 = 0xe8e0df;
 const MUTED: u32 = 0xb2a5aa;
-const ACCENT: u32 = 0xf27d24;
-const ACCENT_DEEP: u32 = 0xc84b24;
+const ACCENT: u32 = 0xff9f43;
+const ACCENT_DEEP: u32 = 0xd9701c;
 const VERSION: string = "0.28.9";
 const BG: u32 = 0x120f10;
 const EDGE: u32 = 0x3b2c32;
@@ -120,8 +120,8 @@ fn detect_mode(app: &ui_sessions::Browser, consent_serial: u64) -> ui_glass::Mod
 // Mode-tinted translucent glass button palette (top_rgb, bot_rgb, caret_rgb, brd_rgb)
 fn mode_button_style(m: ui_glass::Mode) -> (u32, u32, u32, u32) {
     match m {
-        .Ready     => (0xf27d24, 0xdc6418, 0xf27d24, 0xffb570),
-        .Streaming => (0xf27d24, 0xdc6418, 0xf27d24, 0xffb570),
+        .Ready     => (0xff9f43, 0xf28a2e, 0xff9f43, 0xffcf9e),
+        .Streaming => (0xff9f43, 0xf28a2e, 0xff9f43, 0xffcf9e),
         .Thinking  => (0x8b6bff, 0x6246ea, 0x9b7bff, 0xc4b5fd),
         .Tool      => (0x38bdf8, 0x0ea5e9, 0x38bdf8, 0x8cd8ff),
         .Approval  => (0xf0ad32, 0xd98e1a, 0xf0ad32, 0xffe0a0),
@@ -284,7 +284,7 @@ fn draw(w: &mut ui_window::Window, app: &ui_sessions::Browser, search: &mut ui_s
         row_fail := row.state == borg_proto::TURN_STATE_FAILED;
         st := if row_app { "approval" } else if row_run { "running" } else if row_wait { "waiting" } else if row_fail { "failed" } else { "" };
         if st.len() > 0 {
-            scol: u32 = if row_app { GOLD } else if row_run { 0xf29a4b } else if row_wait { 0x6ebed2 } else { 0xff7b88 };
+            scol: u32 = if row_app { GOLD } else if row_run { 0xffb066 } else if row_wait { 0x6ebed2 } else { 0xff7b88 };
             sw := w.label_width(st, 12.0, 500.0) ?? 48;
             w.label(right_edge - sw, r.y + 26, sw + 4, st, scol, 12.0, 500.0);
             right_edge -= sw + 14;
@@ -344,7 +344,7 @@ fn draw(w: &mut ui_window::Window, app: &ui_sessions::Browser, search: &mut ui_s
             if srow.prompt.len() > 0 && cy + 28 < max_body_y {
                 is_tm := srow.prompt.starts_with("[team message from ") || srow.prompt.starts_with("[peer message from ") || srow.prompt.starts_with("[task from ");
                 plbl := if is_tm { "subagent" } else { "user" };
-                pcol: u32 = if is_tm { 0xa78bfa } else { 0x8cc8ff };
+                pcol: u32 = if is_tm { 0xa78bfa } else { 0x1e90ff };
                 w.label(inner_x, cy, 80, plbl, pcol, 12.0, 620.0);
                 cy += 20;
                 p_lines: u64 = ((max_body_y - cy) / 19).max(1).u64().min(10);
@@ -352,7 +352,7 @@ fn draw(w: &mut ui_window::Window, app: &ui_sessions::Browser, search: &mut ui_s
                 cy += 14;
             }
             if srow.response.len() > 0 && cy + 28 < max_body_y {
-                w.label(inner_x, cy, 60, "borg", 0xf5a356, 12.0, 620.0);
+                w.label(inner_x, cy, 60, "borg", 0xff9f43, 12.0, 620.0);
                 cy += 20;
                 r_lines: u64 = ((max_body_y - cy) / 19).max(1).u64().min(28);
                 _ := draw_wrapped_preview(w, inner_x, cy, inner_w, &srow.response, 0xc8bfc3, r_lines);
@@ -393,9 +393,10 @@ fn draw(w: &mut ui_window::Window, app: &ui_sessions::Browser, search: &mut ui_s
         cw := w.label_width(&cnt_s, 13.0, 550.0) ?? 56;
         w.label(sc_r.x - 12 - cw, 38, cw + 4, &cnt_s, ACCENT, 13.0, 550.0);
     } else {
-        w.label(24, 36, 104, "Sessions", TEXT, 17.0, 600.0);
+        lx: i64 = if w.logo(20, 17, 30) { 60 } else { 24 };
+        w.label(lx, 36, 104, "Sessions", TEXT, 17.0, 600.0);
         tw := w.label_width("Sessions", 17.0, 600.0) ?? 74;
-        if width >= 430 && count > 0 { w.label(24 + tw + 10, 36, 60, f"{count}", MUTED, 13.0, 450.0); }
+        if width >= 430 && count > 0 { w.label(lx + tw + 10, 36, 60, f"{count}", MUTED, 13.0, 450.0); }
         st_r := search_trigger(width);
         if st_r.w > 0 {
             hov_st := w.glass_pill(st_r, 0xffffff, 1.0);
@@ -420,10 +421,10 @@ fn draw(w: &mut ui_window::Window, app: &ui_sessions::Browser, search: &mut ui_s
         }
         button := new_button(width);
         ready := app.online && !app.creating;
-        hover_new := w.glass_pill(button, if ready { 0xf27d24 } else { 0xffffff }, 1.0) && ready;
+        hover_new := w.glass_pill(button, if ready { 0xff9f43 } else { 0xffffff }, 1.0) && ready;
         if ready {
             w.describe(.Button, "+ New session Ctrl+N", "", count == 0, button.x, button.y, button.w, button.h);
-            w.label(button.x + 16, 36, 14, "+", 0xf5a255, 14.5, 620.0);
+            w.label(button.x + 16, 36, 14, "+", 0xff9f43, 14.5, 620.0);
             w.label(button.x + 30, 35, 94, "New session", if hover_new { 0xffffff } else { 0xf6ede8 }, 13.0, 560.0);
             kw := w.label_width("^N", 11.5, 500.0) ?? 18;
             w.label(button.x + button.w - kw - 16, 35, kw + 4, "^N", 0xb8a8ae, 11.5, 500.0);

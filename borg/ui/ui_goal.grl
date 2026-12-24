@@ -194,7 +194,7 @@ impl State {
 
     pub fn status_color(&self) -> u32 {
         if !self.has_goal { 0x9b9095 }
-        else if self.status == "active" { 0xf29a4b }
+        else if self.status == "active" { 0xffb066 }
         else if self.status == "paused" { 0xdcb056 }
         else if self.status == "blocked" { 0xff7b88 }
         else if self.status == "complete" { 0x9fcb67 }
@@ -798,7 +798,7 @@ impl Popover {
             self.obj_rect = rect(b.x + 14, b.y + 60, b.w - 28, 92);
             ofoc := self.focus_field == 0;
             w.card(self.obj_rect, 11.0, 4.0, 1.0, 0x0e0b0e, 0.78 * ease, 0x0e0b0e, 0.78 * ease,
-                if ofoc { 0xf29a4b } else { 0xffffff }, (if ofoc { 0.48 } else { 0.09 }) * ease);
+                if ofoc { 0xffb066 } else { 0xffffff }, (if ofoc { 0.48 } else { 0.09 }) * ease);
 
             inner_w := (self.obj_rect.w - 20).max(80);
             self.reflow_objective(w, inner_w);
@@ -819,7 +819,7 @@ impl Popover {
             if self.obj_buf.text().len() == 0 {
                 w.label(self.obj_rect.x + 10, self.obj_rect.y + 22, inner_w, "Describe the durable objective…", 0x867b80, 13.5, 400.0);
                 if ofoc {
-                    w.card(rect(self.obj_rect.x + 9, self.obj_rect.y + 9, 2, 16), 1.0, 2.0, 0.0, 0xf29a4b, 0.96 * ease, 0xf29a4b, 0.96 * ease, 0, 0.0);
+                    w.card(rect(self.obj_rect.x + 9, self.obj_rect.y + 9, 2, 16), 1.0, 2.0, 0.0, 0xffb066, 0.96 * ease, 0xffb066, 0.96 * ease, 0, 0.0);
                 }
             } else {
                 disp := self.obj_display[..];
@@ -840,7 +840,7 @@ impl Popover {
                     w.label(self.obj_rect.x + 10, ry + 14, inner_w, row_s, 0xf2e9e7, 13.5, 420.0);
                     if ofoc && i == focus_row {
                         cx := (ui_edit::caret_x(l, caret) / s).round().i64().min(inner_w);
-                        w.card(rect(self.obj_rect.x + 10 + cx - 1, ry + 1, 2, 16), 1.0, 2.0, 0.0, 0xf29a4b, 0.96 * ease, 0xf29a4b, 0.96 * ease, 0, 0.0);
+                        w.card(rect(self.obj_rect.x + 10 + cx - 1, ry + 1, 2, 16), 1.0, 2.0, 0.0, 0xffb066, 0.96 * ease, 0xffb066, 0.96 * ease, 0, 0.0);
                     }
                 }
             }
@@ -850,18 +850,18 @@ impl Popover {
             self.bud_rect = rect(b.x + 14, b.y + 180, b.w - 28, 30);
             bfoc := self.focus_field == 1;
             w.card(self.bud_rect, 10.0, 4.0, 1.0, 0x0e0b0e, 0.78 * ease, 0x0e0b0e, 0.78 * ease,
-                if bfoc { 0xf29a4b } else { 0xffffff }, (if bfoc { 0.48 } else { 0.09 }) * ease);
+                if bfoc { 0xffb066 } else { 0xffffff }, (if bfoc { 0.48 } else { 0.09 }) * ease);
             btxt := self.bud_buf.text().to_text_lossy();
             if btxt.len() == 0 {
                 w.label(self.bud_rect.x + 10, self.bud_rect.y + 20, self.bud_rect.w - 20, "e.g. 200k, 1m, or blank for unlimited", 0x867b80, 13.0, 400.0);
                 if bfoc {
-                    w.card(rect(self.bud_rect.x + 9, self.bud_rect.y + 7, 2, 16), 1.0, 2.0, 0.0, 0xf29a4b, 0.96 * ease, 0xf29a4b, 0.96 * ease, 0, 0.0);
+                    w.card(rect(self.bud_rect.x + 9, self.bud_rect.y + 7, 2, 16), 1.0, 2.0, 0.0, 0xffb066, 0.96 * ease, 0xffb066, 0.96 * ease, 0, 0.0);
                 }
             } else {
                 w.label(self.bud_rect.x + 10, self.bud_rect.y + 20, self.bud_rect.w - 20, &btxt, 0xf2e9e7, 13.0, 500.0);
                 if bfoc {
                     bw := (w.label_width(&btxt[0..self.bud_buf.caret().min(btxt.len())], 13.0, 500.0) ?? 0).min(self.bud_rect.w - 22);
-                    w.card(rect(self.bud_rect.x + 10 + bw, self.bud_rect.y + 7, 2, 16), 1.0, 2.0, 0.0, 0xf29a4b, 0.96 * ease, 0xf29a4b, 0.96 * ease, 0, 0.0);
+                    w.card(rect(self.bud_rect.x + 10 + bw, self.bud_rect.y + 7, 2, 16), 1.0, 2.0, 0.0, 0xffb066, 0.96 * ease, 0xffb066, 0.96 * ease, 0, 0.0);
                 }
             }
 
@@ -876,7 +876,7 @@ impl Popover {
             sw := (w.label_width(save_lbl, 12.5, 600.0) ?? 64) + 24;
             self.save_rect = rect(b.x + b.w - 14 - sw, btn_y, sw, 28);
             h_save := has_ptr && ui_geometry::contains(self.save_rect, mx.i64(), my.i64());
-            w.pill(self.save_rect, 0xf27d24, (if h_save { 0.36 } else { 0.24 }) * ease, 0xdc6418, (if h_save { 0.24 } else { 0.14 }) * ease, 0xffb570, (if h_save { 0.78 } else { 0.54 }) * ease);
+            w.pill(self.save_rect, 0xff9f43, (if h_save { 0.36 } else { 0.24 }) * ease, 0xf28a2e, (if h_save { 0.24 } else { 0.14 }) * ease, 0xffcf9e, (if h_save { 0.78 } else { 0.54 }) * ease);
             w.label(self.save_rect.x + 12, self.save_rect.y + 19, sw - 16, save_lbl, 0xfaf4f1, 12.5, 600.0);
 
             cancel_lbl := "Cancel";
@@ -910,7 +910,7 @@ impl Popover {
             w.card(track, 2.0, 2.0, 0.0, 0xffffff, 0.08 * ease, 0xffffff, 0.08 * ease, 0, 0.0);
             fw := ((track.w.f64() * frac).round().i64()).max(if st.tokens_used > 0 { 4 } else { 0 }).min(track.w);
             if fw > 0 {
-                fcol: u32 = if frac >= 1.0 { 0xff7b88 } else if frac >= 0.8 { 0xf0ad32 } else { 0xf29a4b };
+                fcol: u32 = if frac >= 1.0 { 0xff7b88 } else if frac >= 0.8 { 0xf0ad32 } else { 0xffb066 };
                 w.card(rect(track.x, track.y, fw, 4), 2.0, 2.0, 0.0, fcol, 0.85 * ease, fcol, 0.85 * ease, 0, 0.0);
             }
             cur_y += 12;

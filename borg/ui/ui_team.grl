@@ -647,11 +647,11 @@ impl Popover {
             }
             // Mode
             if show_mode && r.mode.len() > 0 {
-                w.label(col_mode, base_y, mode_w - 4, &r.mode, 0xf29a4b, 11.5, 520.0);
+                w.label(col_mode, base_y, mode_w - 4, &r.mode, 0xffb066, 11.5, 520.0);
             }
             // State (with live GPU ring spinner for working!)
             st_col: u32 = if r.is_approval { 0xf0ad32 }
-                else if r.is_working { 0xf29a4b }
+                else if r.is_working { 0xffb066 }
                 else if r.is_waiting { 0xa78bfa }
                 else if r.is_failed { 0xff7b88 }
                 else { 0x7a7075 };

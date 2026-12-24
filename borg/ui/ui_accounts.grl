@@ -7,7 +7,7 @@ use ui_window;
 
 const TEXT: u32 = 0xe8e0df;
 const MUTED: u32 = 0x95878b;
-const ACCENT: u32 = 0xf27d24;
+const ACCENT: u32 = 0xff9f43;
 const WARN: u32 = 0xf0ad32;
 const ROW: i64 = 96;
 const PROVIDER_ROW: i64 = 46;
@@ -930,7 +930,7 @@ fn button(w: &mut ui_window::Window, out: &mut []Button, x: i64, y: i64, label: 
     real := rect(x + w.origin_x, y, r.w, r.h);
     (px, py) := w.pointer_pos();
     hot := px > 0.0 && ui_geometry::contains(real, px.i64(), py.i64());
-    rgb: u32 = if tone == 1 { 0xf27d24 } else if tone == 2 { 0xff7b88 } else { 0xffffff };
+    rgb: u32 = if tone == 1 { 0xff9f43 } else if tone == 2 { 0xff7b88 } else { 0xffffff };
     a := if tone == 0 { 0.022 } else { 0.10 };
     w.pill(r, rgb, if hot { a + 0.05 } else { a }, rgb, if hot { a + 0.03 } else { a * 0.6 }, rgb, if hot { 0.24 } else { if tone == 0 { 0.06 } else { 0.22 } });
     w.label(x + 13, y + 19, tw + 2, label, if tone == 2 { 0xffb3bb } else { TEXT }, 12.5, 560.0);
@@ -2216,7 +2216,7 @@ impl Accounts {
             l := &self.lanes[i];
             on := i == self.lane;
             cr := rect(r.x, r.y + 1, r.w, r.h - 2);
-            if on { w.card(cr, 12.0, 4.0, 1.0, 0xf27d24, 0.08, 0xdc6418, 0.05, 0xffb570, 0.16); }
+            if on { w.card(cr, 12.0, 4.0, 1.0, 0xff9f43, 0.08, 0xf28a2e, 0.05, 0xffcf9e, 0.16); }
             else if px > 0.0 && ui_geometry::contains(cr, px.i64(), py.i64()) { w.card(cr, 12.0, 4.0, 0.0, 0xffffff, 0.045, 0xffffff, 0.03, 0, 0.0); }
             connected := l.accounts.len() > 0 || l.usage_summary.len() > 0;
             w.pill(rect(r.x + 14, r.y + 14, 7, 7), if connected { 0x9fcb67 } else { 0x6b5f64 }, 0.95, if connected { 0x9fcb67 } else { 0x6b5f64 }, 0.95, 0, 0.0);
@@ -2517,7 +2517,7 @@ impl Accounts {
             a := &lane.accounts[i];
             on := i == self.cursor;
             cr := rect(r.x, r.y, r.w, r.h - 8);
-            w.card(cr, 16.0, 4.0, 1.0, if on { 0x2a2025 } else { 0x1c1619 }, 0.92, if on { 0x231a1f } else { 0x161114 }, 0.94, if on { 0xffb570 } else { 0xffffff }, if on { 0.26 } else { 0.07 });
+            w.card(cr, 16.0, 4.0, 1.0, if on { 0x2a2025 } else { 0x1c1619 }, 0.92, if on { 0x231a1f } else { 0x161114 }, 0.94, if on { 0xffcf9e } else { 0xffffff }, if on { 0.26 } else { 0.07 });
             // Actions, right to left, so the name keeps whatever is left.
             mut right := r.x + r.w - 14;
             mut acts := [](string, u8, u32)();

@@ -656,7 +656,7 @@ fn append_inner(rows: &mut []Row, w: &mut ui_window::Window, t: &ui_transcript::
                 else if msg.language == "typescript" { "TypeScript" } else { role };
             html := msg.language == "html";
             tint: u32 = if !output { 0 } else if msg.text.starts_with("Failed · ") { 0xff7b88 }
-                else if msg.text.starts_with("Running · ") { 0xf28c28 }
+                else if msg.text.starts_with("Running · ") { 0xff9f43 }
                 else if msg.text.starts_with("Completed · ") { 0x9fcb67 } else { 0xa39a9e };
             rows.push(Row { code, output, html, tint, source: code && !output, borg_badge: is_borg,
                 streaming_badge: is_borg && msg.streaming, h: if is_borg || msg.user { 24 } else { 24 },
@@ -2339,7 +2339,7 @@ impl Reader {
             cx += nw + 7;
         }
         if show_spin {
-            w.spinner(cx, y - 9, 0xf29a4b, fade);
+            w.spinner(cx, y - 9, 0xffb066, fade);
             cx += 16;
         } else if show_wait {
             w.pill(ui_geometry::Rect { x: cx, y: y - 8, w: 8, h: 8 }, 0x6ebed2, 0.25 * fade, 0x6ebed2, 0.25 * fade, 0x6ebed2, 0.95 * fade);
@@ -2390,7 +2390,7 @@ impl Reader {
                 0xffffff, 0.09 * fade, 0xffffff, 0.09 * fade, 0, 0.0);
             fw := ((bar_w.f64() * row.plan_done.f64() / row.plan_total.f64()).round().i64()).max(if row.plan_done > 0 { 5 } else { 0 }).min(bar_w);
             if fw > 0 {
-                fcol: u32 = if all_done { 0x86c873 } else { 0xf28c28 };
+                fcol: u32 = if all_done { 0x86c873 } else { 0xff9f43 };
                 w.card(ui_geometry::Rect { x: bar_x, y: bar_y, w: fw, h: 5 }, 2.5, 2.0, 0.0,
                     fcol, 0.88 * fade, fcol, 0.88 * fade, 0, 0.0);
             }
@@ -2413,10 +2413,10 @@ impl Reader {
                 w.label(left + 16, ty, 20, "✓", 0x76bc6a, 13.5, 650.0);
             } else if st == ui_transcript::PLAN_IN_PROGRESS {
                 if running && animate && !w.prefs.reduced {
-                    w.spinner(left + 16, ty - 9, 0xf29a4b, 0.96 * fade);
+                    w.spinner(left + 16, ty - 9, 0xffb066, 0.96 * fade);
                 } else {
                     w.card(ui_geometry::Rect { x: ix - 3, y: iy - 3, w: 7, h: 7 }, 3.5, 2.0, 0.0,
-                        0xf28c28, 0.96 * fade, 0xf28c28, 0.96 * fade, 0, 0.0);
+                        0xff9f43, 0.96 * fade, 0xff9f43, 0.96 * fade, 0, 0.0);
                 }
             } else if st == ui_transcript::PLAN_BLOCKED {
                 w.label(left + 16, ty, 20, "⊘", 0xf0ad32, 13.5, 600.0);
@@ -2447,7 +2447,7 @@ impl Reader {
 
     fn draw_plan_footer(w: &mut ui_window::Window, left: i64, row_top: i64, width: i64, row: &Row, fade: f64, hovered: bool) {
         w.fill_alpha(ui_geometry::Rect { x: left + 12, y: row_top + 2, w: width - 24, h: 1 }, 0xffffff, 0.045 * fade);
-        w.label(left + 38, row_top + 19, (width - 52).max(80), &row.text, if hovered { 0xf29a4b } else { 0x958a90 }, 12.0, 520.0);
+        w.label(left + 38, row_top + 19, (width - 52).max(80), &row.text, if hovered { 0xffb066 } else { 0x958a90 }, 12.0, 520.0);
     }
 
     fn draw_compact_header(w: &mut ui_window::Window, left: i64, y: i64, width: i64, row: &Row, utc_off: i64, fade: f64, animate: bool) {
@@ -2478,7 +2478,7 @@ impl Reader {
         content_w := (icon_w + lw + tick_w + tw).min(width - 40);
         cx0 := left + ((width - content_w) / 2).max(16);
         line_y := y - 4;
-        line_col: u32 = if is_run { 0xf29a4b } else if is_fail { 0xff7b88 } else { 0xffffff };
+        line_col: u32 = if is_run { 0xffb066 } else if is_fail { 0xff7b88 } else { 0xffffff };
         line_a: f64 = (if is_run { 0.22 } else if is_fail { 0.24 } else { 0.08 }) * fade;
         left_w := (cx0 - left - 12).max(0);
         if left_w > 8 {
@@ -2491,7 +2491,7 @@ impl Reader {
         }
         mut cx := cx0;
         if is_run {
-            w.spinner(cx, y - 9, 0xf29a4b, fade);
+            w.spinner(cx, y - 9, 0xffb066, fade);
             cx += 16;
         } else if is_fail {
             w.label(cx, y, 12, "!", 0xff7b88, 12.5, 650.0);
@@ -2516,7 +2516,7 @@ impl Reader {
 
     fn draw_user_header(w: &mut ui_window::Window, left: i64, y: i64, width: i64, row: &Row, utc_off: i64, fade: f64) {
         uw := w.label_width("user", 12.5, 620.0) ?? 30;
-        w.label(left, y - 1, uw + 4, "user", 0x8cc8ff, 12.5, 620.0);
+        w.label(left, y - 1, uw + 4, "user", 0x1e90ff, 12.5, 620.0);
         ts := ui_transcript::format_hhmm(row.created_ms, utc_off);
         cx := left + uw + 10;
         if ts.len() > 0 && cx + 36 < left + width {
@@ -2526,7 +2526,7 @@ impl Reader {
 
     fn draw_borg_header(w: &mut ui_window::Window, left: i64, y: i64, width: i64, row: &Row, app: &ui_sessions::Browser, fade: f64) {
         bw := w.label_width("borg", 12.5, 620.0) ?? 30;
-        w.label(left, y - 1, bw + 4, "borg", 0xf5a356, 12.5, 620.0);
+        w.label(left, y - 1, bw + 4, "borg", 0xff9f43, 12.5, 620.0);
         mut cx := left + bw + 10;
         end_x := left + width;
         ts := ui_transcript::format_hhmm(row.created_ms, app.utc_offset_s);
@@ -2536,7 +2536,7 @@ impl Reader {
             cx += tw + 10;
         }
         if row.streaming_badge && cx + 64 < end_x {
-            w.spinner(cx, y - 10, 0xf29a4b, fade);
+            w.spinner(cx, y - 10, 0xffb066, fade);
             if app.cfg.animations {
                 rw := w.label_width("responding", 12.0, 480.0) ?? 68;
                 w.set_sweep_tool(cx + 14, rw);
@@ -2560,7 +2560,7 @@ impl Reader {
         if row.is_thinking {
             th_run := row.tool_status == borg_proto::TOOL_STATUS_RUNNING;
             if th_run {
-                w.spinner(cx + 1, y - 9, 0xf29a4b, fade);
+                w.spinner(cx + 1, y - 9, 0xffb066, fade);
             } else {
                 g := if row.tool_expanded { "−" } else { "•" };
                 w.label(cx, y, 12, g, 0x8c8288, 12.5, 500.0);
@@ -2613,7 +2613,7 @@ impl Reader {
         is_queued := row.tool_status == ui_transcript::TOOL_STATUS_QUEUED;
         cancelled := row.tool_status == borg_proto::TOOL_STATUS_CANCELLED;
         if generating || running {
-            w.spinner(cx, y - 9, 0xf29a4b, fade);
+            w.spinner(cx, y - 9, 0xffb066, fade);
             cx += 14;
         } else if is_bg {
             w.label(cx, y, 14, "↗", 0x6ec3f8, 12.5, 650.0);
@@ -2946,8 +2946,8 @@ impl Reader {
                     max_o := (gtot - gvis).max(1);
                     ty := track_y + ((track_h - th).f64() * goff.f64() / max_o.f64()).round().i64();
                     w.card(ui_geometry::Rect { x: track_x, y: ty, w: 3, h: th }, 1.5, 2.0, 0.0,
-                        if ghov { 0xf29a4b } else { 0xffffff }, if ghov { 0.55 } else { 0.14 },
-                        if ghov { 0xdc6418 } else { 0xffffff }, if ghov { 0.55 } else { 0.14 }, 0, 0.0);
+                        if ghov { 0xffb066 } else { 0xffffff }, if ghov { 0.55 } else { 0.14 },
+                        if ghov { 0xf28a2e } else { 0xffffff }, if ghov { 0.55 } else { 0.14 }, 0, 0.0);
                 }
                 // Also draw subtle code surfaces for any expanded tool or Pi-streaming code rows inside this group.
                 mut ci := bi;
@@ -2967,7 +2967,7 @@ impl Reader {
                             8.0, 3.0, 1.0,
                             if is_pi { 0x1e181c } else { 0x1d171b }, if is_pi { 0.52 } else { 0.62 },
                             if is_pi { 0x161115 } else { 0x171216 }, if is_pi { 0.52 } else { 0.62 },
-                            if is_pi { 0xf29a4b } else { 0xffffff }, if is_pi { 0.14 } else { 0.025 });
+                            if is_pi { 0xffb066 } else { 0xffffff }, if is_pi { 0.14 } else { 0.025 });
                         ci = cj;
                     } else {
                         ci += 1;
@@ -2984,7 +2984,7 @@ impl Reader {
                 py1 := self.row_y(pj - 1) + self.rows[pj - 1].h + 5;
                 all_done := r0.plan_hdr && r0.plan_total > 0 && r0.plan_done == r0.plan_total;
                 has_act := r0.plan_hdr && r0.plan_has_active;
-                bcol: u32 = if all_done { 0x86c873 } else if has_act { 0xf29a4b } else { 0xffffff };
+                bcol: u32 = if all_done { 0x86c873 } else if has_act { 0xffb066 } else { 0xffffff };
                 ba: f64 = if all_done { 0.18 } else if has_act { 0.16 } else { 0.075 };
                 w.card(ui_geometry::Rect { x: left - 2, y: py0, w: width + 4, h: (py1 - py0).max(34) },
                     12.0, 4.0, 1.0, 0x1b161a, 0.78, 0x141013, 0.82, bcol, ba);
@@ -2999,7 +2999,7 @@ impl Reader {
                         ay0 := self.row_y(si);
                         ay1 := self.row_y(sj - 1) + self.rows[sj - 1].h;
                         w.card(ui_geometry::Rect { x: left + 6, y: ay0 + 1, w: width - 12, h: (ay1 - ay0 - 2).max(22) },
-                            7.0, 3.0, 1.0, 0xf27d24, 0.075, 0xdc6418, 0.045, 0xf29a4b, 0.16);
+                            7.0, 3.0, 1.0, 0xff9f43, 0.075, 0xf28a2e, 0.045, 0xffb066, 0.16);
                         si = sj;
                     } else {
                         si += 1;
@@ -3063,7 +3063,7 @@ impl Reader {
                 } else if ar.heading && ar.user {
                     Reader::draw_user_header(w, left, ay, width, ar, app.utc_offset_s, fade);
                 } else if ar.heading {
-                    atint: u32 = if ar.tint != 0 { ar.tint } else { 0xf27d24 };
+                    atint: u32 = if ar.tint != 0 { ar.tint } else { 0xff9f43 };
                     w.label(left, ay, width, &ar.text, atint, 12.5, 600.0);
                 } else if ar.code {
                     w.code(left, ay, width, &ar.text, 0xdfd5d4);
@@ -3140,8 +3140,8 @@ impl Reader {
             } else if row.heading {
                 if self.target != 0 && row.block == self.target && !row.plan_hdr && !row.plan_footer {
                     w.card(ui_geometry::Rect { x: left - 12, y: row_top, w: width + 24, h: row.h }, 6.0, 4.0, 1.0,
-                        0x2a1e24, 0.96, 0x22181d, 0.96, 0xf27d24, 0.55);
-                    w.fill(ui_geometry::Rect { x: left - 12, y: row_top + 1, w: 3, h: row.h - 2 }, 0xf27d24);
+                        0x2a1e24, 0.96, 0x22181d, 0.96, 0xff9f43, 0.55);
+                    w.fill(ui_geometry::Rect { x: left - 12, y: row_top + 1, w: 3, h: row.h - 2 }, 0xff9f43);
                 } else if row_hov && row.tool_row && self.focused_tool == 0 {
                     w.card(ui_geometry::Rect { x: left - 8, y: row_top, w: width + 16, h: row.h }, 6.0, 4.0, 0.0,
                         0xffffff, 0.005 * fade, 0xffffff, 0.004 * fade, 0, 0.0);
@@ -3241,11 +3241,11 @@ impl Reader {
                     }
                 } else {
                     tint: u32 = if row.tint != 0 { row.tint }
-                        else if row.source { 0xe0d6d4 } else { 0xf27d24 };
+                        else if row.source { 0xe0d6d4 } else { 0xff9f43 };
                     label: i64 = if row.html { 120 } else if row.source || row.inspect { 56 } else { 0 };
                     w.label(left, y, width - label, &row.text, tint, 12.5, 600.0);
                     if label > 0 {
-                        act_col: u32 = if row.inspect { if row_hov { 0xc8bfc3 } else { 0x8f8489 } } else { 0xf27d24 };
+                        act_col: u32 = if row.inspect { if row_hov { 0xc8bfc3 } else { 0x8f8489 } } else { 0xff9f43 };
                         w.label(left + width - label, y, label, action, act_col, 12.5, 550.0);
                     }
                 }
@@ -3312,7 +3312,7 @@ impl Reader {
             sb_hov := self.sb_dragging || (has_ptr && ui_geometry::contains(sb_hit, ptr_x.i64(), ptr_y.i64()));
             if sb_hov {
                 w.card(ui_geometry::Rect { x: track_x - 1, y: track_y, w: 6, h: track_h }, 3.0, 2.0, 0.0, 0xffffff, 0.05, 0xffffff, 0.05, 0, 0.0);
-                w.card(ui_geometry::Rect { x: track_x - 1, y: ty, w: 6, h: th }, 3.0, 2.0, 0.0, 0xf29a4b, if self.sb_dragging { 0.85 } else { 0.55 }, 0xdc6418, if self.sb_dragging { 0.85 } else { 0.55 }, 0, 0.0);
+                w.card(ui_geometry::Rect { x: track_x - 1, y: ty, w: 6, h: th }, 3.0, 2.0, 0.0, 0xffb066, if self.sb_dragging { 0.85 } else { 0.55 }, 0xf28a2e, if self.sb_dragging { 0.85 } else { 0.55 }, 0, 0.0);
             } else {
                 w.card(self.sb_thumb, 2.0, 2.0, 0.0, 0xffffff, 0.16, 0xffffff, 0.16, 0, 0.0);
             }
@@ -3328,7 +3328,7 @@ impl Reader {
             jw := (w.label_width(jlbl, 12.0, 560.0) ?? 108) + 32;
             jr := ui_geometry::Rect { x: (span - jw) / 2, y: bottom - 40 + rise, w: jw, h: 32 };
             if show_jump { self.jump_rect = jr; }
-            jhov := w.glass_pill(jr, 0xf29a4b, ease);
+            jhov := w.glass_pill(jr, 0xffb066, ease);
             w.set_text_alpha(ease);
             w.label(jr.x + 16, jr.y + 20, jw - 24, jlbl, if jhov { 0xffffff } else { 0xf2c79a }, 12.0, 560.0);
             w.set_text_alpha(1.0);

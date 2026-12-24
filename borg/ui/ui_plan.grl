@@ -327,7 +327,7 @@ impl Popover {
         if total > 0 {
             fw := ((track.w.f64() * done.f64() / total.f64()).round().i64()).max(if done > 0 { 6 } else { 0 }).min(track.w);
             if fw > 0 {
-                fcol: u32 = if all_done { 0x86c873 } else { 0xf28c28 };
+                fcol: u32 = if all_done { 0x86c873 } else { 0xff9f43 };
                 w.card(rect(track.x, track.y, fw, 4), 2.0, 2.0, 0.0, fcol, 0.88 * ease, fcol, 0.88 * ease, 0, 0.0);
             }
         }
@@ -352,7 +352,7 @@ impl Popover {
                     }
                     if py + span_h > self.list_rect.y && py < self.list_rect.y + self.list_rect.h {
                         w.card(rect(b.x + 12, py - 1, b.w - 28, (span_h - 1).max(24)), 8.0, 3.0, 1.0,
-                            0xf27d24, 0.08 * ease, 0xdc6418, 0.05 * ease, 0xf29a4b, 0.18 * ease);
+                            0xff9f43, 0.08 * ease, 0xf28a2e, 0.05 * ease, 0xffb066, 0.18 * ease);
                     }
                     py += span_h;
                     li = lj;
@@ -373,9 +373,9 @@ impl Popover {
                             w.label(b.x + 19, ty, 18, "✓", 0x76bc6a, 13.0, 650.0);
                         } else if ln.status == ui_transcript::PLAN_IN_PROGRESS {
                             if running && animate && !w.prefs.reduced {
-                                w.spinner(b.x + 19, ty - 9, 0xf29a4b, 0.96 * ease);
+                                w.spinner(b.x + 19, ty - 9, 0xffb066, 0.96 * ease);
                             } else {
-                                w.card(rect(ix - 3, iy - 3, 6, 6), 3.0, 2.0, 0.0, 0xf28c28, 0.96 * ease, 0xf28c28, 0.96 * ease, 0, 0.0);
+                                w.card(rect(ix - 3, iy - 3, 6, 6), 3.0, 2.0, 0.0, 0xff9f43, 0.96 * ease, 0xff9f43, 0.96 * ease, 0, 0.0);
                             }
                         } else if ln.status == ui_transcript::PLAN_BLOCKED {
                             w.label(b.x + 19, ty, 18, "⊘", 0xf0ad32, 13.0, 600.0);
@@ -406,7 +406,7 @@ impl Popover {
                 w.card(rect(tx, ty0, 3, th_tot), 1.5, 2.0, 0.0, 0xffffff, 0.05 * ease, 0xffffff, 0.05 * ease, 0, 0.0);
                 thumb_h := ((th_tot.f64() * list_h.f64() / (total_list_h + 12).max(1).f64()).round().i64()).max(22).min(th_tot);
                 thumb_y := ty0 + ((th_tot - thumb_h).f64() * self.scroll_px.f64() / self.max_scroll.f64()).round().i64();
-                w.card(rect(tx, thumb_y, 3, thumb_h), 1.5, 2.0, 0.0, 0xf29a4b, 0.45 * ease, 0xf29a4b, 0.45 * ease, 0, 0.0);
+                w.card(rect(tx, thumb_y, 3, thumb_h), 1.5, 2.0, 0.0, 0xffb066, 0.45 * ease, 0xffb066, 0.45 * ease, 0, 0.0);
             }
         }
 
@@ -420,16 +420,16 @@ impl Popover {
 
         if self.adding {
             self.input_rect = rect(b.x + 14, fy + 10, b.w - 28, 28);
-            w.card(self.input_rect, 8.0, 3.0, 1.0, 0x0f0c0e, 0.72 * ease, 0x0f0c0e, 0.72 * ease, 0xf29a4b, 0.48 * ease);
+            w.card(self.input_rect, 8.0, 3.0, 1.0, 0x0f0c0e, 0.72 * ease, 0x0f0c0e, 0.72 * ease, 0xffb066, 0.48 * ease);
             txt := self.buf.text().to_text_lossy();
             if txt.len() == 0 {
                 w.label(self.input_rect.x + 10, self.input_rect.y + 19, self.input_rect.w - 20, "Describe next step…", 0x766c71, 13.0, 400.0);
-                w.fill_alpha(rect(self.input_rect.x + 10, self.input_rect.y + 6, 1, 16), 0xf29a4b, 0.90 * ease);
+                w.fill_alpha(rect(self.input_rect.x + 10, self.input_rect.y + 6, 1, 16), 0xffb066, 0.90 * ease);
             } else {
                 w.label(self.input_rect.x + 10, self.input_rect.y + 19, self.input_rect.w - 20, &txt, 0xfaf4f1, 13.0, 420.0);
                 pref := self.buf.text()[0..self.buf.caret().min(self.buf.text().len())].to_text_lossy();
                 cx_off := (w.label_width(&pref, 13.0, 420.0) ?? 0).min(self.input_rect.w - 22);
-                w.fill_alpha(rect(self.input_rect.x + 10 + cx_off, self.input_rect.y + 6, 1, 16), 0xf29a4b, 0.90 * ease);
+                w.fill_alpha(rect(self.input_rect.x + 10 + cx_off, self.input_rect.y + 6, 1, 16), 0xffb066, 0.90 * ease);
             }
             mut btn_y := fy + 44;
             if self.form_error.len() > 0 {
@@ -439,7 +439,7 @@ impl Popover {
             sw: i64 = 58;
             self.save_rect = rect(b.x + b.w - 14 - sw, btn_y - 4, sw, 24);
             h_save := has_ptr && ui_geometry::contains(self.save_rect, mx.i64(), my.i64());
-            w.pill(self.save_rect, 0xf27d24, (if h_save { 0.36 } else { 0.24 }) * ease, 0xdc6418, (if h_save { 0.24 } else { 0.14 }) * ease, 0xffb570, (if h_save { 0.78 } else { 0.54 }) * ease);
+            w.pill(self.save_rect, 0xff9f43, (if h_save { 0.36 } else { 0.24 }) * ease, 0xf28a2e, (if h_save { 0.24 } else { 0.14 }) * ease, 0xffcf9e, (if h_save { 0.78 } else { 0.54 }) * ease);
             w.label(self.save_rect.x + 16, self.save_rect.y + 16, 40, "Add", 0xfaf4f1, 12.0, 600.0);
 
             cw: i64 = 62;

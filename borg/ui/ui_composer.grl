@@ -123,7 +123,7 @@ fn draw_status_strip(w: &mut ui_window::Window, app: &ui_sessions::Browser, dock
         st_col = 0x6ebed2;
         st_txt = "waiting".to_string();
     } else if is_run {
-        st_col = if app.focused_subagent { 0xa78bfa } else { 0xf29a4b };
+        st_col = if app.focused_subagent { 0xa78bfa } else { 0xffb066 };
         verb := if is_compact { "compacting" } else { "running" };
         now := net_tunnel::wall_ms();
         if app.running_since_ms > 0 && now > app.running_since_ms {
@@ -298,7 +298,7 @@ fn draw_status_strip(w: &mut ui_window::Window, app: &ui_sessions::Browser, dock
     if todos > 0 && cx + gap + 64 < end_x {
         cx += gap;
         plbl := if todos == 1 { "1 to-do".to_string() } else { f"{todos} to-dos" };
-        pcol: u32 = 0xf29a4b;
+        pcol: u32 = 0xffb066;
         p_icon_w: i64 = 12;
         pw := (w.label_width_tabular(&plbl, 13.0, 500.0) ?? 64).min((end_x - cx - p_icon_w).max(0));
         if pw > 0 {
@@ -369,7 +369,7 @@ fn draw_status_strip(w: &mut ui_window::Window, app: &ui_sessions::Browser, dock
             hits.goal = gr;
             hov_g := has_ptr && ui_geometry::contains(gr, px.i64(), py.i64());
             if hov_g {
-                w.pill(gr, 0xf27d24, 0.16, 0xdc6418, 0.10, 0xffb570, 0.36);
+                w.pill(gr, 0xff9f43, 0.16, 0xf28a2e, 0.10, 0xffcf9e, 0.36);
             }
             w.label(cx, sy, gw + 2, glbl, if hov_g { 0xfaf4f1 } else { 0x9b9095 }, 13.0, 480.0);
             w.describe(.Button, "Set goal (Ctrl+G)", "", false, gr.x, gr.y, gr.w, gr.h);
@@ -430,7 +430,7 @@ fn draw_config_strip(w: &mut ui_window::Window, app: &ui_sessions::Browser, dock
         cx += ew + gap;
     }
     if sw > 0 {
-        hits.speed = config_item(w, cx, y, sw, speed, speed, if app.fast || app.ultrafast { 0xf29a4b } else { 0x9c9095 });
+        hits.speed = config_item(w, cx, y, sw, speed, speed, if app.fast || app.ultrafast { 0xffb066 } else { 0x9c9095 });
         cx += sw + gap;
     }
     if aw > 0 {
@@ -484,7 +484,7 @@ fn draw_approval_bar(w: &mut ui_window::Window, app: &ui_sessions::Browser, dock
     r_once := rect(rx - aw, bar.y + 6, aw, 26);
     hits.allow_once = r_once;
     h_once := has_ptr && ui_geometry::contains(r_once, px.i64(), py.i64());
-    w.pill(r_once, 0xf27d24, if h_once { 0.34 } else { 0.22 }, 0xdc6418, if h_once { 0.22 } else { 0.14 }, 0xffb570, if h_once { 0.72 } else { 0.48 });
+    w.pill(r_once, 0xff9f43, if h_once { 0.34 } else { 0.22 }, 0xf28a2e, if h_once { 0.22 } else { 0.14 }, 0xffcf9e, if h_once { 0.72 } else { 0.48 });
     w.label(r_once.x + 9, r_once.y + 17, aw - 12, "Allow once", 0xfaf4f1, 12.0, 600.0);
     rx -= aw + 6;
     // Allow session
@@ -934,7 +934,7 @@ impl Composer {
         if in_n > 0.0 && !has_app_bar {
             nw := w.label_width(&self.notice, 12.0, 560.0) ?? 110;
             nr := rect((span - (nw + 32)) / 2, dock_r.y - 62 + ((1.0 - in_n) * 6.0).round().i64(), nw + 32, 32);
-            w.glass_pill(nr, 0xf29a4b, in_n);
+            w.glass_pill(nr, 0xffb066, in_n);
             w.set_text_alpha(in_n);
             w.label(nr.x + 16, nr.y + 20, nw + 4, &self.notice, 0xf6ede8, 12.0, 560.0);
             w.set_text_alpha(1.0);
@@ -947,8 +947,8 @@ impl Composer {
             rr := rect(x - 6, self.top - 60, tw + 12, 22);
             self.hits.runtime = rr;
             hr := px > 0.0 && py > 0.0 && ui_geometry::contains(rr, px.i64(), py.i64());
-            if hr { w.pill(rr, 0xf27d24, 0.16, 0xdc6418, 0.10, 0xffb570, 0.38); }
-            w.label(x, self.top - 46, width, title, if hr { 0xfaf4f1 } else { 0xf27d24 }, 13.0, 550.0);
+            if hr { w.pill(rr, 0xff9f43, 0.16, 0xf28a2e, 0.10, 0xffcf9e, 0.38); }
+            w.label(x, self.top - 46, width, title, if hr { 0xfaf4f1 } else { 0xff9f43 }, 13.0, 550.0);
         }
         if self.image.bytes.len() != 0 {
             format := if self.image.jpeg { "JPEG" } else { "PNG" };
@@ -1083,7 +1083,7 @@ impl Composer {
                 w.mic_icon(mic_r.x.f64() + 15.0, mic_r.y.f64() + 15.0, 8.2, 0xffedf0, 0.98, true);
                 w.describe(.Button, "Stop dictation", "", false, mic_r.x, mic_r.y, mic_r.w, mic_r.h);
             } else if app.dict_state == 2 {
-                w.pill(mic_r, 0xf27d24, 0.20, 0xdc6418, 0.12, 0xffb570, 0.44);
+                w.pill(mic_r, 0xff9f43, 0.20, 0xf28a2e, 0.12, 0xffcf9e, 0.44);
                 w.spinner(mic_r.x + 10, mic_r.y + 10, 0xfaf4f1, 0.94);
                 w.describe(.Button, "Transcribing", "", false, mic_r.x, mic_r.y, mic_r.w, mic_r.h);
             } else {

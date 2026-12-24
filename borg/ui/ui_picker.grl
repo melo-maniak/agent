@@ -254,11 +254,11 @@ impl Picker {
         q := m.filter.to_text_lossy();
         if q.len() == 0 {
             w.label(inp.x + 16, inp.y + 23, inp.w - 28, "Type to filter models or providers…", 0x867b80, 13.5, 420.0);
-            w.fill_alpha(rect(inp.x + 12, inp.y + 10, 2, 17), 0xf27d24, 0.9 * ease);
+            w.fill_alpha(rect(inp.x + 12, inp.y + 10, 2, 17), 0xff9f43, 0.9 * ease);
         } else {
             w.label(inp.x + 13, inp.y + 23, inp.w - 28, &q, 0xf2e9e7, 13.5, 500.0);
             qw := w.label_width(&q, 13.5, 500.0) ?? 0;
-            w.fill_alpha(rect(inp.x + 14 + qw, inp.y + 10, 2, 17), 0xf27d24, 0.9 * ease);
+            w.fill_alpha(rect(inp.x + 14 + qw, inp.y + 10, 2, 17), 0xff9f43, 0.9 * ease);
         }
         if w.accessible { w.describe(.Editor, "Filter models", &q, true, inp.x, inp.y, inp.w, inp.h); }
         top := b.y + MENU_HEAD;
@@ -291,7 +291,7 @@ impl Picker {
             o := &m.options[r.option];
             rr := rect(b.x + 12, ry + 1, b.w - 24, r.h - 2);
             on := r.option == sel;
-            if on { w.card(rr, 10.0, 4.0, 1.0, 0xf27d24, 0.20 * ease, 0xdc6418, 0.14 * ease, 0xffb570, 0.36 * ease); }
+            if on { w.card(rr, 10.0, 4.0, 1.0, 0xff9f43, 0.20 * ease, 0xf28a2e, 0.14 * ease, 0xffcf9e, 0.36 * ease); }
             else if px > 0.0 && ui_geometry::contains(rr, px.i64(), py.i64()) && py.i64() < top + lh && py.i64() >= top {
                 w.card(rr, 10.0, 4.0, 0.0, 0xffffff, 0.04 * ease, 0xffffff, 0.03 * ease, 0, 0.0);
             }
@@ -636,7 +636,7 @@ impl Picker {
                 if (tgt_y - self.sel_y).abs() <= 0.6 { self.sel_y = tgt_y; }
             }
             sr := rect(b.x + 8, self.sel_y.round().i64(), b.w - 16, rh - 4);
-            w.card(sr, 10.0, 4.0, 1.0, 0xf27d24, 0.18 * ease, 0xdc6418, 0.12 * ease, 0xffb570, 0.36 * ease);
+            w.card(sr, 10.0, 4.0, 1.0, 0xff9f43, 0.18 * ease, 0xf28a2e, 0.12 * ease, 0xffcf9e, 0.36 * ease);
         }
         for i in self.scroll..end {
             it := &self.items[i];

@@ -66,8 +66,19 @@ if [[ -f $gui_dir/win32/grail_win32.c && -d $grail_dir/graphics ]]; then
     dll grail_ui_vk -I"$gui_dir/gpu" -I"$gfx_stage/include" \
         "$gui_dir/gpu/grail_ui_vk.c" "$tmp/libgrail_graphics.dll.a" -lm
 
-    dll grail_wl -I"$gui_dir/wayland" \
-        "$gui_dir/win32/grail_win32.c" \
+    # Window and taskbar icon: borg.ico beside the program.
+    sed 's/\r$//' "$gui_dir/win32/grail_win32.c" | awk '{ print }
+        /wc\.lpszClassName = cls_name;/ {
+            print "        { static wchar_t ico[MAX_PATH + 16]; wchar_t *cut; GetModuleFileNameW(NULL, ico, MAX_PATH);"
+            print "          cut = wcsrchr(ico, 92); if (cut) { wcscpy(cut + 1, L\"borg.ico\");"
+            print "          wc.hIcon = (HICON)LoadImageW(NULL, ico, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);"
+            print "          wc.hIconSm = (HICON)LoadImageW(NULL, ico, IMAGE_ICON, 16, 16, LR_LOADFROMFILE); } }"
+        }' > "$tmp/grail_win32.c"
+    grep -q 'borg.ico' "$tmp/grail_win32.c"
+    cp "$repo_root/assets/borg.ico" "$out/borg.ico"
+    cp "$repo_root/assets/borg-logo-small.png" "$out/borg-logo.png"
+    dll grail_wl -I"$gui_dir/wayland" -I"$gui_dir/win32" \
+        "$tmp/grail_win32.c" \
         -luser32 -lgdi32 -ldwmapi -limm32 -lcomdlg32 -lshell32 -lole32
 
     for hbdll in libharfbuzz-0.dll libharfbuzz-raster-0.dll; do
