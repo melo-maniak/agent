@@ -85,11 +85,11 @@ fn solid(corners: []f64, near: f64, also: f64, scale: f64) -> Shape {
 // One circle in 4D: centre + a cos t + b sin t, given as twelve numbers.
 fn ring(s: &mut Shape, p: []f64) {
     base := s.v.len() / 4;
-    for i in 36 {
-        t := TAU * i.f64() / 36.0;
+    for i in 24 {
+        t := TAU * i.f64() / 24.0;
         for k in 4 { s.v.push((p[k] + p[4 + k] * t.cos() + p[8 + k] * t.sin()) * 0.95); }
         s.e.push(base + i);
-        s.e.push(base + (i + 1) % 36);
+        s.e.push(base + (i + 1) % 24);
     }
 }
 
@@ -157,7 +157,66 @@ fn shapes() -> []Shape {
     out
 }
 
-// Draws one turned shape into the coverage picture; the brightest line wins, so crossings stay even.
+// One soft line into the coverage picture; the brightest line wins, so crossings stay even.
+fn stroke(cover: &mut []u8, px: i64, ax: f64, ay: f64, bx: f64, by: f64, line: f64, glow: f64, strength: f64) {
+    reach := line.max(glow) + 0.5;
+    far := reach * reach;
+    dx := bx - ax;
+    dy := by - ay;
+    len2 := (dx * dx + dy * dy).max(0.0001);
+    x0 := (ax.min(bx) - reach).round().i64().max(0);
+    x1 := (ax.max(bx) + reach).round().i64().min(px - 1);
+    y1 := (ay.max(by) + reach).round().i64().min(px - 1);
+    mut yy := (ay.min(by) - reach).round().i64().max(0);
+    while yy <= y1 {
+        mut xx := x0;
+        while xx <= x1 {
+            qx := xx.f64() + 0.5 - ax;
+            qy := yy.f64() + 0.5 - ay;
+            u := ((qx * dx + qy * dy) / len2).clamp(0.0, 1.0);
+            ex := qx - u * dx;
+            ey := qy - u * dy;
+            d2 := ex * ex + ey * ey;
+            if d2 < far {
+                d := d2.sqrt();
+                c := (line + 0.5 - d).clamp(0.0, 1.0).max((glow + 0.5 - d).clamp(0.0, 1.0) * 0.18) * strength;
+                v := (c * 255.0).round().i64().clamp(0, 255).u8();
+                at := (yy * px + xx).u64();
+                if cover[at] < v { cover[at] = v; }
+            }
+            xx += 1;
+        }
+        yy += 1;
+    }
+}
+
+// The shards icon of the old app (borg_ui.py, GlyphButton "shard"): two crystal shards, centred on x, y.
+pub fn shards(w: &mut ui_window::Window, x: i64, y: i64, rgb: u32) {
+    s := w.scale;
+    px := (30.0 * s).round().i64();
+    if w.shard_px != px {
+        mut cover := []u8[0; (px * px).u64()];
+        mid := px.f64() * 0.5;
+        half := 0.8 * s;
+        corners := []f64[0.0, -10.0, 4.5, -3.0, 2.0, 8.0, -3.5, 3.0];
+        for big in [true, false] {
+            ox := if big { -2.5 } else { 4.5 };
+            oy := if big { 1.0 } else { 3.0 };
+            k := if big { 1.0 } else { 0.62 };
+            for i in 4 {
+                j := (i + 1) % 4;
+                stroke(&mut cover, px, mid + (ox + corners[i * 2] * k) * s, mid + (oy + corners[i * 2 + 1] * k) * s,
+                    mid + (ox + corners[j * 2] * k) * s, mid + (oy + corners[j * 2 + 1] * k) * s, half, 0.0, 1.0);
+            }
+        }
+        stroke(&mut cover, px, mid - 2.5 * s, mid - 9.0 * s, mid - 0.5 * s, mid + 9.0 * s, half, 0.0, 1.0);
+        w.shard = w.mask_texture(w.shard, &cover, px);
+        w.shard_px = px;
+    }
+    w.draw_mask(w.shard, px, x, y, rgb);
+}
+
+// Draws one turned shape into the coverage picture.
 fn wire(cover: &mut []u8, px: i64, s: &Shape, t: f64, radius: f64, line: f64, glow: f64, strength: f64) {
     ca := (t * 0.7).cos();
     sa := (t * 0.7).sin();
@@ -180,40 +239,12 @@ fn wire(cover: &mut []u8, px: i64, s: &Shape, t: f64, radius: f64, line: f64, gl
         p.push(mid + (x * cd - z2 * sd) * k);
         p.push(mid + y * k);
     }
-    reach := glow + 1.0;
     mut i: u64 = 0;
     while i + 1 < s.e.len() {
-        ax := p[s.e[i] * 2];
-        ay := p[s.e[i] * 2 + 1];
-        bx := p[s.e[i + 1] * 2];
-        by := p[s.e[i + 1] * 2 + 1];
+        a := s.e[i];
+        b := s.e[i + 1];
         i += 2;
-        dx := bx - ax;
-        dy := by - ay;
-        len2 := (dx * dx + dy * dy).max(0.0001);
-        x0 := (ax.min(bx) - reach).round().i64().max(0);
-        x1 := (ax.max(bx) + reach).round().i64().min(px - 1);
-        y1 := (ay.max(by) + reach).round().i64().min(px - 1);
-        mut yy := (ay.min(by) - reach).round().i64().max(0);
-        while yy <= y1 {
-            mut xx := x0;
-            while xx <= x1 {
-                qx := xx.f64() + 0.5 - ax;
-                qy := yy.f64() + 0.5 - ay;
-                u := ((qx * dx + qy * dy) / len2).clamp(0.0, 1.0);
-                ex := qx - u * dx;
-                ey := qy - u * dy;
-                d := (ex * ex + ey * ey).sqrt();
-                if d < reach {
-                    c := (line + 0.5 - d).clamp(0.0, 1.0).max((glow + 0.5 - d).clamp(0.0, 1.0) * 0.18) * strength;
-                    v := (c * 255.0).round().i64().clamp(0, 255).u8();
-                    at := (yy * px + xx).u64();
-                    if cover[at] < v { cover[at] = v; }
-                }
-                xx += 1;
-            }
-            yy += 1;
-        }
+        stroke(cover, px, p[a * 2], p[a * 2 + 1], p[b * 2], p[b * 2 + 1], line, glow, strength);
     }
 }
 

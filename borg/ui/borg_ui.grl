@@ -781,6 +781,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
             voice_ns = now_hot_ns;
             if app.voice.poll() { app.dirty = true; }
             w.calm = app.voice.on;
+            app.shards_open = shards.shown;
             if app.voice.on {
                 if last_size == 0 {
                     last_size = ui_shards::saved_size();
@@ -1089,10 +1090,12 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     bg_pop.paint(w, &app.shells, &app.watchers, chat, height, app.cfg.animations);
                 }
                 if !editing && !in_tool && !app.focused_subagent {
-                    sb := ui_shards::button();
-                    hov_sh := w.glass_pill(sb, 0xff9f43, 1.0);
-                    w.label(sb.x + 17, sb.y + 23, sb.w - 20, "Shards", if hov_sh || shards.shown { 0xffffff } else { 0xffc48a }, 13.0, 580.0);
-                    w.describe(.Button, "Shards: steps, tools and folders", "", false, sb.x, sb.y, sb.w, sb.h);
+                    sb := ui_shards::button(w.calm);
+                    if sb.w > 0 {
+                        hov_sh := w.glass_pill(sb, 0xff9f43, 1.0);
+                        w.label(sb.x + 17, sb.y + 23, sb.w - 20, "Shards", if hov_sh || shards.shown { 0xffffff } else { 0xffc48a }, 13.0, 580.0);
+                        w.describe(.Button, "Shards: steps, tools and folders", "", false, sb.x, sb.y, sb.w, sb.h);
+                    }
                     shards.paint(w, &app.plan_steps);
                 }
                 // Floating Liquid Glass Settings modal (Ctrl+, or Settings cog)
@@ -1138,8 +1141,9 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
             else if reader.moving() || terminal.busy() { app.wait_ms().min(12) }
             else if anim_active { app.wait_ms().min(14) }
             else if pulse_anim { app.wait_ms().min(33) }
+            // Drawing waits for the screen itself, so a short nap here gives every refresh its picture.
+            else if orb_anim { app.wait_ms().min(if spinner_anim || w.focused() { 2 } else { 12 }) }
             else if spinner_anim { app.wait_ms().min(16) }
-            else if orb_anim { app.wait_ms().min(28) }
             else if reading && shards.shown { app.wait_ms().min(500) }
             else if !update_ready { app.wait_ms().min(2000) } // keep looking for an installed update
             else { app.wait_ms() };
@@ -1211,7 +1215,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
             } else if reading && w.calm && hit_size(w.width, x, y) != u64::MAX {
                 shape = .Hand;
                 hkey = 5640 + hit_size(w.width, x, y);
-            } else if reading && !editing && (shards.contains(x, y) || ui_geometry::contains(ui_shards::button(), x, y)) {
+            } else if reading && !editing && (shards.contains(x, y) || ui_geometry::contains(ui_shards::button(w.calm), x, y)) {
                 sk := shards.hover_key(x, y);
                 if sk != 0 || !shards.contains(x, y) { shape = .Hand; }
                 hkey = 5700 + sk;
@@ -1518,7 +1522,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     app.dirty = true;
                     continue;
                 }
-                in_btn := ui_geometry::contains(ui_shards::button(), e.x.i64(), e.y.i64());
+                in_btn := ui_geometry::contains(ui_shards::button(w.calm), e.x.i64(), e.y.i64());
                 if in_btn || shards.contains(e.x.i64(), e.y.i64()) {
                     if in_btn { shards.toggle(); } else { shards.click(e.x.i64(), e.y.i64()); }
                     app.dirty = true;
@@ -2172,6 +2176,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                         else if hid == ui_composer::HINT_STOP { app.stop(app.active); app.toast("Stopping turn…"); }
                         else if hid == ui_composer::HINT_STOP_CELL { app.stop_cell(app.active, app.transcript.running_cell()); }
                         else if hid == ui_composer::HINT_EDIT_CELL { editing = cell.edit(app, 0); }
+                        else if hid == ui_composer::HINT_SHARDS { shards.toggle(); app.shards_open = shards.shown; }
                         else if hid == ui_composer::HINT_NOTES { ui_shards::tool("meeting"); }
                         else if hid == ui_composer::HINT_RECORD { ui_shards::tool("record"); }
                         else if hid == ui_composer::HINT_CODE { app.voice.code = !app.voice.code; ui_shards::tool("code"); }

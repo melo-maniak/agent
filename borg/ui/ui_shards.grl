@@ -105,7 +105,8 @@ pub fn save_size(n: u64) {
     match fs::write(&fs::join(&root(), b"context/win_size.txt").bytes, f"{n}".bytes()) { Ok(_) => {}, Err(_) => {} }
 }
 
-pub fn button() -> ui_geometry::Rect { ui_geometry::Rect { x: 60, y: 12, w: 84, h: 36 } }
+// The pill at the top; beside the sphere app an icon left of the chat box takes its place.
+pub fn button(calm: bool) -> ui_geometry::Rect { ui_geometry::Rect { x: 60, y: 12, w: if calm { 0 } else { 84 }, h: 36 } }
 
 fn rect(x: i64, y: i64, w: i64, h: i64) -> ui_geometry::Rect {
     ui_geometry::Rect { x, y, w, h }

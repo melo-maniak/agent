@@ -463,6 +463,8 @@ pub struct Window {
     icons: []u8 = [],
     moving: u32 = 0,
     moving_px: i64 = 0,
+    pub shard: u32 = 0,
+    pub shard_px: i64 = 0,
     // Beside the sphere app: only the 4D shape turns, and greys are lifted for the see-through glass.
     pub calm: bool = false,
     pointer: Pointer = .Default,
@@ -742,6 +744,8 @@ impl Window {
         @if target.os == .windows { _ := unsafe { SetPropA(gui_wl_surface(self.wl), b"BorgStep\0".cstr(), step) }; }
     }
 
+    pub fn focused(&self) -> bool { unsafe { gui_wl_focused(self.wl) != 0 } }
+
     pub fn minimised(&self) -> bool {
         mut yes := false;
         @if target.os == .windows { yes = unsafe { IsIconic(gui_wl_surface(self.wl)) != 0 }; }
@@ -772,31 +776,44 @@ impl Window {
                 if SystemParametersInfoA(48, 0, &mut r, 0) == 0 { return; }
                 aw := (r.right - r.left).i64();
                 ah := (r.bottom - r.top).i64();
-                cw := if n == 1 { (660.0 * self.scale).round().i64().min(aw) } else { aw * 86 / 100 };
+                cw := if n == 1 { (700.0 * self.scale).round().i64().min(aw) } else { aw * 86 / 100 };
                 ch := if n == 1 { (560.0 * self.scale).round().i64().min(ah) } else { ah * 88 / 100 };
                 _ := SetWindowPos(hwnd, 0, r.left + ((aw - cw) / 2).i32(), r.top + ((ah - ch) / 2).i32(), cw.i32(), ch.i32(), 0x14);
             }
         }
     }
 
-    // A small picture that changes every frame (the 4D shape), centred on x, y and tinted here.
-    pub fn moving_mask(&mut self, cover: &[u8], px: i64, x: i64, y: i64, rgb: u32) {
+    // A white picture from a coverage map; `old` is given back first.
+    pub fn mask_texture(&self, old: u32, cover: &[u8], px: i64) -> u32 {
         mut rgba := []u8[255; cover.len() * 4];
         for i in cover.len() { rgba[i * 4 + 3] = cover[i]; }
+        unsafe {
+            if old != 0 { gui_vk_destroy_texture(self.vk, old); }
+            gui_vk_create_texture(self.vk, px.u32(), px.u32(), rgba.cptr())
+        }
+    }
+
+    pub fn draw_mask(&self, texture: u32, px: i64, x: i64, y: i64, rgb: u32) {
+        if texture == 0 { return; }
         s := self.scale;
         (cx, cy, cw, ch) := self.active_clip();
         unsafe {
-            if self.moving_px != px {
-                if self.moving != 0 { gui_vk_destroy_texture(self.vk, self.moving); }
-                self.moving = gui_vk_create_texture(self.vk, px.u32(), px.u32(), rgba.cptr());
-                self.moving_px = px;
-            } else if self.moving != 0 {
-                _ := gui_vk_update_texture(self.vk, self.moving, 0, 0, px.u32(), px.u32(), rgba.cptr());
-            }
-            if self.moving == 0 { return; }
             gui_vk_push_glyph(self.vk, self.layer, ((x.f64() * s).round() - (px / 2).f64()).f32(), ((y.f64() * s).round() - (px / 2).f64()).f32(),
-                px.f32(), px.f32(), cx, cy, cw, ch, 0.0, 0.0, 1.0, 1.0, self.moving, rgb, self.text_alpha, 0, 1);
+                px.f32(), px.f32(), cx, cy, cw, ch, 0.0, 0.0, 1.0, 1.0, texture, rgb, self.text_alpha, 0, 1);
         }
+    }
+
+    // A small picture that changes every frame (the 4D shape), centred on x, y and tinted here.
+    pub fn moving_mask(&mut self, cover: &[u8], px: i64, x: i64, y: i64, rgb: u32) {
+        if self.moving_px != px {
+            self.moving = self.mask_texture(self.moving, cover, px);
+            self.moving_px = px;
+        } else if self.moving != 0 {
+            mut rgba := []u8[255; cover.len() * 4];
+            for i in cover.len() { rgba[i * 4 + 3] = cover[i]; }
+            _ := unsafe { gui_vk_update_texture(self.vk, self.moving, 0, 0, px.u32(), px.u32(), rgba.cptr()) };
+        }
+        self.draw_mask(self.moving, px, x, y, rgb);
     }
 
     // Square app logo; false when the picture is not installed beside the program.

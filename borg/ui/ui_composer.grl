@@ -33,6 +33,7 @@ pub const HINT_CODE: u8 = 42;
 pub const HINT_VOICE: u8 = 43;
 pub const HINT_TYPING: u8 = 44;
 pub const HINT_TALK: u8 = 45;
+pub const HINT_SHARDS: u8 = 46;
 
 pub fn short_cwd(cwd: &str) -> string {
     home := host::env("HOME");
@@ -429,7 +430,7 @@ fn draw_voice_strip(w: &mut ui_window::Window, app: &ui_sessions::Browser, row: 
     mut ew := w.label_width(&app.effort, 13.0, 480.0) ?? 0;
     mut uw := w.label_width(&app.voice.usage, 13.0, 480.0) ?? 0;
     mut xw := w.label_width(&ctx, 13.0, 480.0) ?? 0;
-    room := row.w - 330;
+    room := row.w - 250;
     if mw + ew + uw + xw + 4 * gap > room { xw = 0; }
     if mw + ew + uw + 3 * gap > room { uw = 0; }
     if mw + ew + 2 * gap > room { ew = 0; }
@@ -468,7 +469,9 @@ fn icon(w: &mut ui_window::Window, hits: &mut StripHits, x: i64, y: i64, id: u8,
     hov := px > 0.0 && py > 0.0 && ui_geometry::contains(r, px.i64(), py.i64());
     if hov { w.pill(r, 0xffffff, 0.13, 0xffffff, 0.08, 0xffffff, 0.26); }
     col: u32 = if on { 0xff9f43 } else if hov { 0xffffff } else { 0xe2e7f0 };
-    if glyph.len() == 0 {
+    if glyph == "shards" {
+        ui_orb::shards(w, x + 17, y + 17, col);
+    } else if glyph.len() == 0 {
         w.card(rect(x + 10, y + 10, 14, 14), 3.5, 3.0, 0.0, col, 0.96, col, 0.96, 0, 0.0);
     } else {
         size := if glyph == "</>" { 14.0 } else { 19.0 };
@@ -720,7 +723,8 @@ pub struct Composer {
     top: i64 = 0,
     left: i64 = 0,
     width: i64 = 0,
-    // Room for four icons on each side of the box; 0 without the sphere app.
+    // Room for the icons: `lead` left of the box, `side` right of it; both 0 without the sphere app.
+    lead: i64 = 0,
     side: i64 = 0,
     count: u64 = 0,
     pub hits: StripHits = StripHits { .. },
@@ -951,10 +955,11 @@ impl Composer {
 
     pub fn prepare(&mut self, w: &ui_window::Window, app: &ui_sessions::Browser, span: i64) -> i64 {
         code := self.runtime.len() > 0;
+        self.lead = 0;
         self.side = 0;
-        if !code && app.voice.on { self.side = 168; }
-        width := if self.side > 0 { (span - 64 - 2 * self.side).max(80) } else { (span - 64).max(240) };
-        x := (span - width) / 2;
+        if !code && app.voice.on { self.lead = 210; self.side = 168; }
+        width := if self.side > 0 { (span - 64 - self.lead - self.side).max(80) } else { (span - 64).max(240) };
+        x := if self.side > 0 { 32 + self.lead } else { (span - width) / 2 };
         height := w.height;
         s := w.scale;
         style := ui_type::Style { px: (if code { 14.0 } else { 15.0 }) * s, weight: 400.0, tabular: false };
@@ -1240,10 +1245,11 @@ impl Composer {
         if self.side > 0 {
             v := &app.voice;
             iy := btn_y - 1;
-            _ := icon(w, &mut self.hits, 16, iy, HINT_NOTES, "", "Call notes", false);
-            _ := icon(w, &mut self.hits, 58, iy, HINT_RECORD, "", "Record the screen", false);
-            _ := icon(w, &mut self.hits, 100, iy, HINT_CODE, "</>", if v.code { "Hide the code" } else { "Show the code live" }, v.code);
-            plus := icon(w, &mut self.hits, 142, iy, HINT_NONE, "", "Add a file", false);
+            _ := icon(w, &mut self.hits, 16, iy, HINT_SHARDS, "shards", "Shards: steps, tools and folders", app.shards_open);
+            _ := icon(w, &mut self.hits, 58, iy, HINT_NOTES, "", "Call notes", false);
+            _ := icon(w, &mut self.hits, 100, iy, HINT_RECORD, "", "Record the screen", false);
+            _ := icon(w, &mut self.hits, 142, iy, HINT_CODE, "</>", if v.code { "Hide the code" } else { "Show the code live" }, v.code);
+            plus := icon(w, &mut self.hits, 184, iy, HINT_NONE, "", "Add a file", false);
             if !app.pending { self.hits.attach = plus; }
             _ := icon(w, &mut self.hits, span - 176, iy, HINT_VOICE, if v.mute { "" } else { "" }, if v.mute { "Turn my voice on" } else { "Turn my voice off" }, v.mute);
             _ := icon(w, &mut self.hits, span - 134, iy, HINT_TYPING, "", if v.typing { "Talk by voice again" } else { "Type only" }, v.typing);
