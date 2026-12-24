@@ -105,7 +105,7 @@ fn bezier_ease_out(t_in: f64) -> f64 {
     cy := 3.0 * y1;
     (((ay * u + by) * u + cy) * u).clamp(0.0, 1.0)
 }
-fn before(a: Point, b: Point) -> bool { a.block < b.block || (a.block == b.block && a.byte < b.byte) }
+fn before(t: &ui_transcript::Transcript, a: Point, b: Point) -> bool { if a.block == b.block { a.byte < b.byte } else { t.locate(a.block) < t.locate(b.block) } }
 
 fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     t := ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
@@ -2137,7 +2137,7 @@ impl Reader {
 
     pub fn copy(&self, t: &ui_transcript::Transcript) -> bool {
         if self.fixed.block == self.head.block && self.fixed.byte == self.head.byte { return false; }
-        forward := before(self.fixed, self.head);
+        forward := before(t, self.fixed, self.head);
         a := if forward { self.fixed } else { self.head };
         b := if forward { self.head } else { self.fixed };
         ui_window::copy(&t.selected(a.block, a.byte, b.block, b.byte));
@@ -2990,9 +2990,11 @@ impl Reader {
         if self.step != 0 || self.px_delta != 0 || self.revision != t.revision || self.width != width || self.scale != w.scale || self.height != height {
             self.rebuild(w, t, width, height);
         }
-        forward := before(self.fixed, self.head);
+        forward := before(t, self.fixed, self.head);
         a := if forward { self.fixed } else { self.head };
         b := if forward { self.head } else { self.fixed };
+        sel_from := t.locate(a.block);
+        sel_to := t.locate(b.block);
         mut count: u64 = 0;
         self.copy_rects.clear();
         self.copy_blocks.clear();
@@ -3215,7 +3217,7 @@ impl Reader {
                 w.describe(if row.heading { .Heading } else { .Label }, &title, "",
                     row.heading && self.target != 0 && row.block == self.target, left, row_top, width, row.h);
             }
-            if row.block >= a.block && row.block <= b.block && (a.block != b.block || a.byte != b.byte) {
+            if (a.block != b.block || a.byte != b.byte) && app.transcript.locate(row.block) >= sel_from && app.transcript.locate(row.block) <= sel_to {
                 if !row.heading && !row.picture {
                     first := row.start - 1;
                     row_src_end := first + disp_to_src(row, row.line.end);

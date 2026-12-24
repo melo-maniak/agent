@@ -49,8 +49,8 @@ pub fn step(app: &ui_sessions::Browser) -> u64 {
     while i > 0 {
         i -= 1;
         m := app.transcript.view(i);
-        if m.language != "tool" && m.language != "diff" { break; }
-        if m.is_foreground_running_tool() { return action(m); }
+        if m.user { break; }
+        if (m.language == "tool" || m.language == "diff") && m.is_foreground_running_tool() { return action(m); }
     }
     THINK
 }

@@ -2654,7 +2654,7 @@ impl Browser {
                     self.transcript.update(&e);
                     if before != self.transcript.revision {
                         self.dirty = true;
-                        n := self.transcript.len();
+                        n := self.transcript.newest();
                         if n > 0 && self.transcript.language(n - 1) == "goal" {
                             bid := self.transcript.view(n - 1).block_id;
                             if bid != self.goal_notice_block {

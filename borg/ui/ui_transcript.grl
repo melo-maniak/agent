@@ -80,6 +80,11 @@ impl Message {
         }
     }
 
+    // Borg's own words. In a turn they stand under everything Borg does.
+    fn words(&self) -> bool {
+        !self.user && self.image_rows == 0 && (self.language == "notice" || (self.language.len() == 0 && self.detail.len() == 0))
+    }
+
     pub fn last_part(&self) -> u64 {
         if (self.language != "notice") && (self.language != "compaction") && (self.detail.len() > 0) && !self.expanded { 0 } else { self.cuts.len() }
     }
@@ -1075,6 +1080,7 @@ fn cached(id: u64, bytes: &[u8]) -> Message? {
 }
 
 pub struct Transcript {
+    // In reading order: his message, then the actions, then Borg's words (user 12-24).
     rows: []Message,
     pub revision: u64 = 0,
     // Show the code of every action under it (the </> button).
@@ -1133,9 +1139,10 @@ impl Transcript {
             bytes := unsafe { b.block.to_vec<u8>(b.block_len) };
             if Some(mut row) := cached(b.block_id, &bytes) {
                 row.created_ms = b.created_ms;
-                self.rows.push(row);
-                self.rows[self.rows.len() - 1].index_tail();
-                m := &self.rows[self.rows.len() - 1];
+                at := self.place(&row);
+                self.rows.insert(at, row);
+                self.rows[at].index_tail();
+                m := &self.rows[at];
                 if m.language == "result" { self.running = if m.text.starts_with("Running · ") { m.block_id } else { 0 }; }
             }
         }
@@ -1310,14 +1317,42 @@ impl Transcript {
         None
     }
 
+    // Where a block stands; for an unknown one, right after the last older block.
     pub fn locate(&self, id: u64) -> u64 {
-        mut lo: u64 = 0;
-        mut hi := self.rows.len();
-        while lo < hi {
-            mid := lo + (hi - lo) / 2;
-            if self.rows[mid].block_id < id { lo = mid + 1; } else { hi = mid; }
+        mut after: u64 = 0;
+        mut i := self.rows.len();
+        while i > 0 {
+            if self.rows[i - 1].block_id == id { return i - 1; }
+            if after == 0 && self.rows[i - 1].block_id < id { after = i; }
+            i -= 1;
         }
-        lo
+        after
+    }
+
+    // Where a new block goes: into the turn of his last message before it, words under actions, each oldest first.
+    fn place(&self, row: &Message) -> u64 {
+        mut end := self.rows.len();
+        mut start := end;
+        while start > 0 && !(self.rows[start - 1].user && self.rows[start - 1].block_id < row.block_id) {
+            start -= 1;
+            if self.rows[start].user { end = start; }
+        }
+        while end > start {
+            r := &self.rows[end - 1];
+            under := if !row.user && r.words() != row.words() { r.words() } else { r.block_id > row.block_id };
+            if !under { break; }
+            end -= 1;
+        }
+        end
+    }
+
+    // One past the block that came last, 0 when empty.
+    pub fn newest(&self) -> u64 {
+        mut at: u64 = 0;
+        for i in self.rows.len() {
+            if at == 0 || self.rows[i].block_id > self.rows[at - 1].block_id { at = i + 1; }
+        }
+        at
     }
 
     pub fn update(&mut self, e: &ffi_client::BorgClientEvent) {
@@ -1332,7 +1367,7 @@ impl Transcript {
 
     fn apply(&mut self, id: u64, commit: bool, bytes: &[u8]) {
         m := borg_proto::Message::parse(bytes) ?? return;
-        at := self.locate(id);
+        mut at := self.locate(id);
         found := at < self.rows.len() && self.rows[at].block_id == id;
         delta := borg_proto::RenderBlockDelta::root(&m);
         if commit || delta.has_block() {
@@ -1352,6 +1387,7 @@ impl Transcript {
                 } else {
                     now_ts := net_tunnel::wall_ms();
                     row.created_ms = now_ts;
+                    at = self.place(&row);
                     self.rows.insert(at, row);
                     if self.rows[at].language == "compaction" && self.rows[at].status != COMPACT_RUNNING {
                         el := self.settle_running_compactions(now_ts, true);
