@@ -1,6 +1,7 @@
 module ui_shards;
 use borg_paths;
 use fs;
+use host;
 use json;
 use process;
 use ui_geometry;
@@ -93,7 +94,8 @@ fn windows_path(path: []u8) -> []u8 {
 }
 
 fn start(argv: [][]u8) {
-    match process::spawn(&argv) { Ok(_) => {}, Err(_) => {} }
+    // Nobody waits for it: a file viewer or a tool lives on its own.
+    _ := host::spawn(argv, process::environment_entries(), 1, 2);
 }
 
 impl Pane {

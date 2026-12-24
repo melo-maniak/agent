@@ -647,6 +647,76 @@ fn first_line_preview(raw: &str, limit: u64) -> string {
     slice.to_text_lossy()
 }
 
+// Voice replies carry marks for the speaker and the sphere app: <say>…</say> is spoken,
+// [[TOPIC: …]]-style lines are bookkeeping, and [[ASK]] holds a question card as JSON.
+fn ask_card(raw: &str) -> string {
+    mut out := "".to_string();
+    doc := match json::parse(raw.bytes()) {
+        Ok(v) => v,
+        Err(_) => { return out; }
+    };
+    Some(qv) := doc.get("questions") else { return out; };
+    Some(questions) := qv.as_array() else { return out; };
+    for q in questions {
+        head := text_member(q, "header");
+        ask := text_member(q, "q");
+        out.append(&f"**{head}**  {ask}\n");
+        Some(ov) := q.get("options") else { continue; };
+        Some(options) := ov.as_array() else { continue; };
+        for i in options.len() {
+            label := text_member(&options[i], "label");
+            why := text_member(&options[i], "why");
+            out.append(&f"{i + 1}. {label}");
+            if why.len() > 0 { out.append(&f" - {why}"); }
+            out.append("\n");
+        }
+        out.append("\n");
+    }
+    out
+}
+
+fn voice_reply(raw: &str) -> string {
+    if raw.find("<say>").is_none() && raw.find("[[").is_none() { return raw.to_string(); }
+    mut out := "".to_string();
+    mut rest := raw.to_string();
+    mut fenced := false;
+    while rest.len() > 0 {
+        cut := match rest.find("\n") { Some(n) => n + 1, None => rest.len() };
+        line := rest[..cut].to_string();
+        if !fenced && line.starts_with("[[ASK]]") {
+            Some(end) := rest.find("[[/ASK]]") else { break; }; // still being written
+            out.append(&ask_card(&rest[7..end]));
+            rest = rest[end + 8..].to_string();
+            continue;
+        }
+        rest = rest[cut..].to_string();
+        if line.starts_with("```") { fenced = !fenced; }
+        if fenced { out.append(&line); continue; }
+        if line.starts_with("[[TOPIC:") || line.starts_with("[[SAVE:") || line.starts_with("[[SUGGEST:") || line.starts_with("[[CLEAR]]") || line.starts_with("[[STEP") { continue; }
+        mut left := line;
+        for mark in ["<say>", "</say>"] {
+            while true {
+                Some(at) := left.find(mark) else { break; };
+                joined := f"{left[..at]}{left[at + mark.len()..]}";
+                left = joined;
+            }
+        }
+        out.append(&left);
+    }
+    out
+}
+
+// The sphere app puts a clock and rules line above what was said, and a path note below it.
+fn voice_question(raw: &str) -> string {
+    mut body := raw.to_string();
+    if body.starts_with("[Now: ") {
+        Some(n) := body.find("\n") else { return body; };
+        body = body[n + 1..].to_string();
+    }
+    if Some(n) := body.find("\n(Tool paths on this Borg must start with") { body = body[..n].to_string(); }
+    body
+}
+
 fn message<a>(id: u64, block: borg_proto::RenderBlock<a>, streaming: bool) -> Message? {
     if block.has_thinking() {
         th := block.thinking();
@@ -831,7 +901,7 @@ fn message<a>(id: u64, block: borg_proto::RenderBlock<a>, streaming: bool) -> Me
         return Some(row);
     }
     if block.has_markdown() {
-        return Some(Message { block_id: id, user: false, text: block.markdown().text().to_string(), streaming, .. });
+        return Some(Message { block_id: id, user: false, text: voice_reply(block.markdown().text()), streaming, .. });
     }
     if block.has_system_notice() {
         notice := block.system_notice();
@@ -882,7 +952,7 @@ fn message<a>(id: u64, block: borg_proto::RenderBlock<a>, streaming: bool) -> Me
                     return Some(Message { block_id: id, user: true, language: "", text: rest, streaming: false, .. });
                 }
             }
-            return Some(Message { block_id: id, user: true, language: "", text: raw_u.to_string(), streaming: false, .. });
+            return Some(Message { block_id: id, user: true, language: "", text: voice_question(raw_u), streaming: false, .. });
         }
         if language.len() > 0 || notice.code_bytes() == "user_notice" {
             return Some(Message { block_id: id, user: false, language, text: notice.text().to_string(), streaming: false, .. });
