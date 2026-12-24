@@ -467,7 +467,8 @@ fn icon(w: &mut ui_window::Window, hits: &mut StripHits, x: i64, y: i64, id: u8,
     r := rect(x, y, 34, 34);
     (px, py) := w.pointer_pos();
     hov := px > 0.0 && py > 0.0 && ui_geometry::contains(r, px.i64(), py.i64());
-    if hov { w.pill(r, 0xffffff, 0.13, 0xffffff, 0.08, 0xffffff, 0.26); }
+    heat := w.warmth(1000 + x.u64(), hov);
+    if heat > 0.01 { w.pill(r, 0xffffff, 0.13 * heat, 0xffffff, 0.08 * heat, 0xffffff, 0.26 * heat); }
     col: u32 = if on { 0xff9f43 } else if hov { 0xffffff } else { 0xe2e7f0 };
     if glyph == "shards" {
         ui_orb::shards(w, x + 17, y + 17, col);
@@ -479,11 +480,14 @@ fn icon(w: &mut ui_window::Window, hits: &mut StripHits, x: i64, y: i64, id: u8,
         gw := w.label_width(glyph, size, weight) ?? 19;
         w.label(x + (34 - gw) / 2, y + (if glyph == "</>" { 22.i64() } else { 26.i64() }), gw + 6, glyph, col, size, weight);
     }
-    if hov {
-        tw := w.label_width(name, 12.0, 500.0) ?? 60;
-        t := rect((x + 17 - tw / 2 - 9).min(w.width - tw - 26).max(8), y - 30, tw + 18, 24);
-        w.card(t, 7.0, 3.0, 1.0, 0x1b161b, 0.98, 0x151116, 0.98, 0xffffff, 0.16);
-        w.label(t.x + 9, t.y + 16, tw + 4, name, 0xf6ede8, 12.0, 500.0);
+    // Under the icon: above it stands the 4D shape.
+    if heat > 0.01 {
+        tw := w.label_width(name, 11.5, 500.0) ?? 60;
+        t := rect((x + 17 - tw / 2 - 8).min(w.width - tw - 24).max(8), y + 35, tw + 16, 19);
+        w.card(t, 6.0, 3.0, 1.0, 0x1b161b, 0.95 * heat, 0x151116, 0.95 * heat, 0xffffff, 0.16 * heat);
+        w.set_text_alpha(heat);
+        w.label(t.x + 8, t.y + 14, tw + 4, name, 0xf6ede8, 11.5, 500.0);
+        w.set_text_alpha(1.0);
     }
     w.describe(.Button, name, "", on, r.x, r.y, r.w, r.h);
     if id != HINT_NONE {
@@ -962,7 +966,7 @@ impl Composer {
         x := if self.side > 0 { 32 + self.lead } else { (span - width) / 2 };
         height := w.height;
         s := w.scale;
-        style := ui_type::Style { px: (if code { 14.0 } else { 15.0 }) * s, weight: 400.0, tabular: false };
+        style := ui_type::Style { px: (if code { ui_window::CODE_PX } else { 15.0 }) * s, weight: 400.0, tabular: false };
         mut reflowed := false;
         if self.layout_scale != s || self.width != width || self.composing() || self.display[..] != self.editor.text() {
             reflowed = true;
@@ -1245,7 +1249,7 @@ impl Composer {
         if self.side > 0 {
             v := &app.voice;
             iy := btn_y - 1;
-            _ := icon(w, &mut self.hits, 16, iy, HINT_SHARDS, "shards", "Shards: steps, tools and folders", app.shards_open);
+            _ := icon(w, &mut self.hits, 16, iy, HINT_SHARDS, "shards", "Shards: folders and past chats", app.shards_open);
             _ := icon(w, &mut self.hits, 58, iy, HINT_NOTES, "", "Call notes", false);
             _ := icon(w, &mut self.hits, 100, iy, HINT_RECORD, "", "Record the screen", false);
             _ := icon(w, &mut self.hits, 142, iy, HINT_CODE, "</>", if v.code { "Hide the code" } else { "Show the code live" }, v.code);

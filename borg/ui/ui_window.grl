@@ -454,7 +454,11 @@ pub const FADE_CONNECTION: u8 = 3;
 pub const FADE_REVIEW: u8 = 4;
 pub const FADE_JUMP: u8 = 5;
 
-struct Fade { id: u8, value: f64, at_ns: u64 }
+struct Fade { id: u64, value: f64, at_ns: u64 }
+
+// Code is smaller than prose, so more of it is in view.
+pub const CODE_PX: f64 = 12.0;
+pub const LIVE_CODE_PX: f64 = 10.0;
 
 pub struct Window {
     cells: Atlas = Atlas { .. },
@@ -482,6 +486,8 @@ pub struct Window {
     // Added to every x drawn, so a pane paints in its own coordinates.
     pub origin_x: i64 = 0,
     text_alpha: f32 = 1.0,
+    // Dims all text at once while the conversation moves aside.
+    pub veil: f64 = 1.0,
     glass_opacity: f32 = 1.0,
     fades: []Fade = [],
     pub fading: bool = false,
@@ -752,7 +758,7 @@ impl Window {
         yes
     }
 
-    // 1 small, 2 medium, 3 full screen.
+    // 1 small, 2 normal, 3 full screen.
     pub fn size(&self) -> u64 {
         mut n: u64 = if self.width < 880 { 1 } else { 2 };
         @if target.os == .windows {
@@ -762,13 +768,19 @@ impl Window {
         n
     }
 
-    // 0 only the particle circle: the window folds into the sphere app.
+    // The small window stays above other programs.
+    pub fn on_top(&self, yes: bool) {
+        @if target.os == .windows {
+            unsafe { _ := SetWindowPos(gui_wl_surface(self.wl), if yes { u64::MAX } else { u64::MAX - 1 }, 0, 0, 0, 0, 0x13); }
+        }
+    }
+
     pub fn set_size(&self, n: u64) {
         @if target.os == .windows {
             unsafe {
                 hwnd := gui_wl_surface(self.wl);
-                if n == 0 || n == 3 {
-                    _ := ShowWindow(hwnd, if n == 0 { 6 } else { 3 });
+                if n == 3 {
+                    _ := ShowWindow(hwnd, 3);
                     return;
                 }
                 if IsZoomed(hwnd) != 0 { _ := ShowWindow(hwnd, 9); }
@@ -776,9 +788,13 @@ impl Window {
                 if SystemParametersInfoA(48, 0, &mut r, 0) == 0 { return; }
                 aw := (r.right - r.left).i64();
                 ah := (r.bottom - r.top).i64();
-                cw := if n == 1 { (700.0 * self.scale).round().i64().min(aw) } else { aw * 86 / 100 };
-                ch := if n == 1 { (560.0 * self.scale).round().i64().min(ah) } else { ah * 88 / 100 };
-                _ := SetWindowPos(hwnd, 0, r.left + ((aw - cw) / 2).i32(), r.top + ((ah - ch) / 2).i32(), cw.i32(), ch.i32(), 0x14);
+                cw := if n == 1 { (640.0 * self.scale).round().i64().min(aw) } else { aw * 86 / 100 };
+                ch := if n == 1 { (520.0 * self.scale).round().i64().min(ah) } else { ah * 88 / 100 };
+                // Small sits in the bottom right corner, out of the way of the program below it.
+                gap := (14.0 * self.scale).round().i64();
+                x := if n == 1 { aw - cw - gap } else { (aw - cw) / 2 };
+                y := if n == 1 { ah - ch - gap } else { (ah - ch) / 2 };
+                _ := SetWindowPos(hwnd, 0, r.left + x.i32(), r.top + y.i32(), cw.i32(), ch.i32(), 0x14);
             }
         }
     }
@@ -988,6 +1004,17 @@ impl Window {
     // How visible a floating pill is, 0..1, easing in over 140 ms and out over 110. Call once a
     // frame and keep drawing until it reaches 0.
     pub fn presence(&mut self, id: u8, on: bool) -> f64 {
+        v := self.fade(id.u64(), on, 0.14, 0.11);
+        1.0 - (1.0 - v) * (1.0 - v) * (1.0 - v)
+    }
+
+    // The glow of a control under the mouse, 0..1: comes gently, leaves a little slower.
+    pub fn warmth(&mut self, key: u64, on: bool) -> f64 {
+        v := self.fade(key + 256, on, 0.16, 0.24);
+        v * v * (3.0 - 2.0 * v)
+    }
+
+    fn fade(&mut self, id: u64, on: bool, rise: f64, fall: f64) -> f64 {
         if self.prefs.reduced { return if on { 1.0 } else { 0.0 }; }
         now := ticks();
         mut k: u64 = 0;
@@ -1001,10 +1028,10 @@ impl Window {
         settled := f.value <= 0.0 || f.value >= 1.0;
         dt := if settled { 0.008 } else { (now.saturating_sub(f.at_ns).f64() / 1.0e9).min(0.05) };
         f.at_ns = now;
-        f.value = (f.value + (if on { dt / 0.14 } else { -dt / 0.11 })).clamp(0.0, 1.0);
+        f.value = (f.value + (if on { dt / rise } else { -dt / fall })).clamp(0.0, 1.0);
         v := f.value;
         if v > 0.0 && v < 1.0 { self.fading = true; }
-        1.0 - (1.0 - v) * (1.0 - v) * (1.0 - v)
+        v
     }
 
     // Smooth 60 fps native GPU anti-aliased Liquid Glass comet-ring spinner.
@@ -1314,7 +1341,7 @@ impl Window {
         }
     }
 
-    pub fn set_text_alpha(&mut self, a: f64) { self.text_alpha = a.clamp(0.0, 1.0).f32(); }
+    pub fn set_text_alpha(&mut self, a: f64) { self.text_alpha = (a.clamp(0.0, 1.0) * self.veil).f32(); }
 
     // TUI-style sunburst sweep for running status (3.555 s pass, 4.74 s cycle, salmon -> orange -> gold).
     pub fn set_sweep_status(&mut self, x: i64, span_w: i64, subagent: bool) {
@@ -1407,7 +1434,11 @@ impl Window {
     }
 
     pub fn code(&mut self, x: i64, baseline: i64, width: i64, text: &str, rgb: u32) -> bool {
-        self.draw(x, baseline, width, text, rgb, 14.0, 400.0, true)
+        self.draw(x, baseline, width, text, rgb, CODE_PX, 400.0, true)
+    }
+
+    pub fn live_code(&mut self, x: i64, baseline: i64, width: i64, text: &str, rgb: u32) -> bool {
+        self.draw(x, baseline, width, text, rgb, LIVE_CODE_PX, 400.0, true)
     }
 
     fn draw(&mut self, x: i64, baseline: i64, width: i64, text: &str, rgb: u32, size: f64, weight: f64, code: bool) -> bool {
@@ -1515,7 +1546,7 @@ impl Window {
     }
 
     pub fn code_width(&mut self, text: &str) -> i64? {
-        self.measure_cached_opts(text, 14.0, 400.0, true, false)
+        self.measure_cached_opts(text, CODE_PX, 400.0, true, false)
     }
 
     fn label_slot_opts(&mut self, text: &str, size: f64, weight: f64, code: bool, tabular: bool) -> u64? {

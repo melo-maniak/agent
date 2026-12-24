@@ -16,7 +16,7 @@ const TOP_Y: i64 = 54;
 const TAIL_PAD: i64 = 18;
 const ACTION_VIEWPORT_MAX: u64 = 8;
 const PI_PREVIEW_LINES: u64 = 10;
-const CODE_ROWS: u64 = 16;
+const CODE_ROWS: u64 = 26;
 
 struct Row {
     block: u64, start: u64, part: u64 = 0, part_row: u64 = 0, text: string, heading: bool, user: bool, code: bool,
@@ -175,6 +175,10 @@ pub struct Reader {
     anchor_part: u64 = 0,
     row_idx: u64 = 0,
     revision: u64 = 0,
+    // The Shards pane pushes the text aside: how far now, and the width it gives up.
+    pub push: i64 = 0,
+    pub give: i64 = 0,
+    left: i64 = 32,
     width: i64 = 0,
     height: i64 = 0,
     scale: f64 = 0.0,
@@ -368,8 +372,8 @@ fn append_live_code(rows: &mut []Row, w: &mut ui_window::Window, msg: &ui_transc
     // Being written: follow the newest lines. Finished: show the start.
     mut i: u64 = 0;
     if writing { i = n.saturating_sub(CODE_ROWS); }
-    style := ui_type::Style { px: 14.0 * w.scale, weight: 400.0, tabular: false };
-    wrap := (width - 88).max(80).f64() * w.scale;
+    style := ui_type::Style { px: ui_window::LIVE_CODE_PX * w.scale, weight: 400.0, tabular: false };
+    wrap := (width - 74).max(80).f64() * w.scale;
     mut out := []Row();
     while i < n && (writing || out.len() < CODE_ROWS) {
         line := lines[i].to_vec();
@@ -378,7 +382,7 @@ fn append_live_code(rows: &mut []Row, w: &mut ui_window::Window, msg: &ui_transc
         loop {
             seg := if k < segs.len() { line[segs[k].start..segs[k].end].to_text_lossy() } else { line[0..line.len().min(512)].to_text_lossy() };
             num := if k == 0 { f"{i + 1}" } else { "".to_string() };
-            out.push(Row { block: msg.block_id, start: 1, text: seg, heading: false, user: false, code: true, h: 20,
+            out.push(Row { block: msg.block_id, start: 1, text: seg, heading: false, user: false, code: true, h: 14,
                 pi_stream: true, live_code: true, num,
                 group_head: head, group_total: total, group_offset: offset, group_visible: visible, .. });
             k += 1;
@@ -388,7 +392,7 @@ fn append_live_code(rows: &mut []Row, w: &mut ui_window::Window, msg: &ui_transc
     }
     while writing && out.len() > CODE_ROWS { out.remove(0); }
     if i < n {
-        out.push(Row { block: msg.block_id, start: 1, text: f"… {n - i} more lines", heading: false, user: false, code: true, h: 20,
+        out.push(Row { block: msg.block_id, start: 1, text: f"… {n - i} more lines", heading: false, user: false, code: true, h: 14,
             pi_stream: true, live_code: true, tint: 0x8a909c,
             group_head: head, group_total: total, group_offset: offset, group_visible: visible, .. });
     }
@@ -691,7 +695,7 @@ fn append_inner(rows: &mut []Row, w: &mut ui_window::Window, t: &ui_transcript::
     code := (msg.language.len() != 0) && !goal && !notice;
     mut body_start := rows.len();
     prose_wt: f64 = if !code && msg.user { 550.0 } else { 400.0 };
-    style := ui_type::Style { px: (if code { 14.0 } else { 15.0 }) * w.scale, weight: prose_wt, tabular: false };
+    style := ui_type::Style { px: (if code { ui_window::CODE_PX } else { 15.0 }) * w.scale, weight: prose_wt, tabular: false };
     if part == 0 && msg.detail.len() == 0 {
         if cont {
             // 10px breathing gap after a tool group or preceding prose paragraph
@@ -1093,7 +1097,7 @@ fn plain(rows: &mut []Row, w: &mut ui_window::Window, msg: &ui_transcript::Messa
 
     // Prose: process line by line with full markdown support (fences across parts, lists, quotes, HR, tables, inline code/bold/italic/links).
     mut in_fence := fence_open_before(b, first);
-    mono_style := ui_type::Style { px: 14.0 * w.scale, weight: 400.0, tabular: false };
+    mono_style := ui_type::Style { px: ui_window::CODE_PX * w.scale, weight: 400.0, tabular: false };
     mut at := first;
     while at <= end {
         if at == end && first != end { break; }
@@ -1330,7 +1334,7 @@ fn append_inspector_mono(rows: &mut []Row, w: &mut ui_window::Window, block_id: 
     });
     rows.push(Row { block: block_id, start: 0, text: "".to_string(), heading: false, user: false, code: false, h: 6, spacer: true, .. });
     // Match w.code() exact 14.0 px mono font and leave 16 px padding on both sides so text never clips!
-    mono_style := ui_type::Style { px: 14.0 * w.scale, weight: 400.0, tabular: false };
+    mono_style := ui_type::Style { px: ui_window::CODE_PX * w.scale, weight: 400.0, tabular: false };
     wrap_w := (width - 36).max(80).f64() * w.scale;
     b := body.bytes();
     mut at: u64 = 0;
@@ -2052,7 +2056,7 @@ impl Reader {
     }
 
     pub fn selectable(&self, x: i64, y: i64, width: i64) -> bool {
-        left := (width - self.width) / 2;
+        left := self.left;
         if y < TOP_Y || y >= self.bottom() || x < left || x >= left + self.width { return false; }
         Some(i) := self.row_at_y(y) else { return false; };
         row := &self.rows[i];
@@ -2060,7 +2064,7 @@ impl Reader {
     }
 
     pub fn select(&mut self, x: i64, y: i64, width: i64, start: bool) -> bool {
-        left := (width - self.width) / 2;
+        left := self.left;
         if self.shown() == 0 || (start && !self.selectable(x, y, width)) { return false; }
         i := self.row_at_y(y) ?? (if y < TOP_Y { 0 } else { self.shown() - 1 });
         row := &self.rows[i];
@@ -2093,7 +2097,7 @@ impl Reader {
 
     pub fn select_clicks(&mut self, x: i64, y: i64, width: i64, clicks: u32) -> bool {
         if clicks <= 1 { return self.select(x, y, width, true); }
-        left := (width - self.width) / 2;
+        left := self.left;
         if self.shown() == 0 || !self.selectable(x, y, width) { return false; }
         Some(i) := self.row_at_y(y) else { return false; };
         row := &self.rows[i];
@@ -2165,7 +2169,7 @@ impl Reader {
 
     pub fn heading(&self, x: i64, y: i64, width: i64) -> u64 {
         if self.focused_tool != 0 { return 0; }
-        left := (width - self.width) / 2;
+        left := self.left;
         if y < TOP_Y || y >= self.bottom() || x < left - 12 || x >= left + self.width + 12 { return 0; }
         Some(i) := self.row_at_y(y) else { return 0; };
         if self.rows[i].picture { return self.rows[i].block; }
@@ -2174,7 +2178,7 @@ impl Reader {
     }
 
     pub fn group_at(&self, x: i64, y: i64, width: i64) -> u64 {
-        left := (width - self.width) / 2;
+        left := self.left;
         if y < TOP_Y || y >= self.bottom() || x < left - 12 || x >= left + self.width + 12 { return 0; }
         Some(i) := self.row_at_y(y) else { return 0; };
         if self.rows[i].group_row { return self.rows[i].block; }
@@ -2305,7 +2309,7 @@ impl Reader {
         }
         cp := self.copy_at(x, y);
         if cp != 0 { return 100000 + cp; }
-        left := (width - self.width) / 2;
+        left := self.left;
         if y < TOP_Y || y >= self.bottom() || x < left - 12 || x >= left + self.width + 12 { return 0; }
         Some(i) := self.row_at_y(y) else { return 0; };
         row := &self.rows[i];
@@ -2883,9 +2887,53 @@ impl Reader {
         }
     }
 
+    // 1 his words, 2 Borg's words, 3 a small gap inside a message, 0 anything else (code, actions, notices).
+    fn voice_of(row: &Row) -> u8 {
+        if row.spacer { return if row.h <= 12 { 3 } else { 0 }; }
+        if row.code || row.tool_row || row.group_row || row.group_head != 0 || row.plan_card_block != 0 || row.plan_hdr || row.plan_step
+            || row.plan_footer || row.compact_hdr || row.compact_body || row.section_hdr || row.inspector_body || row.picture { return 0; }
+        if row.user { return 1; }
+        if row.heading && !row.borg_badge { return 0; }
+        2
+    }
+
+    // The old app's lines beside real text: blue for him, orange for Borg.
+    fn paint_bars(&self, w: &ui_window::Window, left: i64) {
+        mut y := TOP_Y - self.shift;
+        for r in &self.above { y -= r.h; }
+        mut kind: u8 = 0;
+        mut from := y;
+        mut to := y;
+        total := self.above.len() + self.rows.len();
+        for i in total + 1 {
+            mut k: u8 = 0;
+            mut h: i64 = 0;
+            if i < total {
+                row := if i < self.above.len() { &self.above[i] } else { &self.rows[i - self.above.len()] };
+                k = Reader::voice_of(row);
+                h = row.h;
+            }
+            if k == 3 { y += h; continue; }
+            // A new name starts a new line even right after the same speaker.
+            named := i < total && (if i < self.above.len() { self.above[i].heading } else { self.rows[i - self.above.len()].heading });
+            if k != kind || named {
+                y0 := from.max(22);
+                if kind != 0 && to > y0 {
+                    col: u32 = if kind == 1 { 0x1e90ff } else { 0xff9f43 };
+                    w.card(ui_geometry::Rect { x: left - 15, y: y0, w: 3, h: to - y0 }, 1.5, 2.0, 0.0, col, 0.95 * w.veil, col, 0.95 * w.veil, 0, 0.0);
+                }
+                kind = k;
+                from = y + 3;
+            }
+            y += h;
+            to = y - 1;
+        }
+    }
+
     pub fn paint(&mut self, w: &mut ui_window::Window, app: &mut ui_sessions::Browser, bottom: i64, span: i64) {
-        width := (span - 64).max(240);
-        left := (span - width) / 2;
+        width := (span - 64 - self.give).max(200);
+        left := 32 + self.push;
+        self.left = left;
         height := bottom - TOP_Y;
         app.images.prepare(w);
         t := &app.transcript;
@@ -2963,6 +3011,7 @@ impl Reader {
         // Liquid Glass header lip (visible curved refraction + smooth edge dissolve y=54..72!)
         // while keeping bottom card borders completely unclipped above the composer UI.
         w.clip_rows(0, bottom.max(1));
+        if self.focused_tool == 0 { self.paint_bars(w, left); }
 
         // Pass 1: Track bounded scrollable action boxes (spanning expanded & Pi-stream rows too) & draw subtle Code/Output surfaces
         mut bi: u64 = 0;
@@ -3089,7 +3138,7 @@ impl Reader {
                 ar := &self.above[ai];
                 ay_top -= ar.h;
                 if ar.spacer || ar.picture || ay_top + ar.h <= 8 { continue; }
-                a_off: i64 = if ar.tool_row || ar.group_row { 15 } else if ar.compact_hdr { 18 } else if ar.borg_badge || (ar.heading && ar.user) { 17 } else { 17 };
+                a_off: i64 = if ar.live_code { 11 } else if ar.tool_row || ar.group_row { 15 } else if ar.compact_hdr { 18 } else if ar.borg_badge || (ar.heading && ar.user) { 17 } else { 17 };
                 ay := ay_top + a_off;
                 fade := smoothstep(10.0, 26.0, ay.f64());
                 if fade <= 0.004 { continue; }
@@ -3120,7 +3169,8 @@ impl Reader {
                     atint: u32 = if ar.tint != 0 { ar.tint } else { 0xff9f43 };
                     w.label(left, ay, width, &ar.text, atint, 12.5, 600.0);
                 } else if ar.code {
-                    w.code(left, ay, width, &ar.text, 0xdfd5d4);
+                    if ar.live_code { w.live_code(left + 48, ay, (width - 70).max(40), &ar.text, if ar.tint != 0 { ar.tint } else { 0xff9f43 }); }
+                    else { w.code(left, ay, width, &ar.text, 0xdfd5d4); }
                 } else {
                     aprose: u32 = if ar.md_quote { 0xbdb2b7 } else if ar.user { 0xdceeff } else { 0xe8e0df };
                     qx := if ar.md_quote { left + 12 } else { left };
@@ -3152,7 +3202,7 @@ impl Reader {
                 }
                 continue;
             }
-            r_off: i64 = if row.tool_row || row.group_row { 15 } else if row.compact_hdr { 18 } else if row.borg_badge || (row.heading && row.user) { 17 } else { 17 };
+            r_off: i64 = if row.live_code { 11 } else if row.tool_row || row.group_row { 15 } else if row.compact_hdr { 18 } else if row.borg_badge || (row.heading && row.user) { 17 } else { 17 };
             y := row_top + r_off;
             fade := if y < 28 { smoothstep(10.0, 26.0, y.f64()) } else { 1.0 };
             if fade <= 0.004 { continue; }
@@ -3316,9 +3366,9 @@ impl Reader {
                 w.fill_alpha(ui_geometry::Rect { x: left, y: row_top + 7, w: width, h: 1 }, 0xffffff, 0.08 * fade);
             } else if row.code {
                 if row.live_code {
-                    w.code(left + 16, y, 40, &row.num, 0x7b828e);
-                    w.fill_alpha(ui_geometry::Rect { x: left + 54, y: row_top, w: 1, h: row.h }, 0xffffff, 0.20 * fade);
-                    w.code(left + 62, y, (width - 84).max(40), &row.text, if row.tint != 0 { row.tint } else { 0xff9f43 });
+                    w.live_code(left + 16, y, 26, &row.num, 0x7b828e);
+                    w.fill_alpha(ui_geometry::Rect { x: left + 42, y: row_top, w: 1, h: row.h }, 0xffffff, 0.20 * fade);
+                    w.live_code(left + 48, y, (width - 70).max(40), &row.text, if row.tint != 0 { row.tint } else { 0xff9f43 });
                 } else if row.inspector_body {
                     w.code(left + 16, y, (width - 32).max(40), &row.text, if row.tint == 0 { 0xdfd5d4 } else { row.tint });
                 } else if row.group_head != 0 {
@@ -3384,7 +3434,7 @@ impl Reader {
             rise := ((1.0 - ease) * 6.0).round().i64();
             jlbl := "↓  Jump to bottom";
             jw := (w.label_width(jlbl, 12.0, 560.0) ?? 108) + 32;
-            jr := ui_geometry::Rect { x: (span - jw) / 2, y: bottom - 40 + rise, w: jw, h: 32 };
+            jr := ui_geometry::Rect { x: (span + self.push - jw) / 2, y: bottom - 40 + rise, w: jw, h: 32 };
             if show_jump { self.jump_rect = jr; }
             jhov := w.glass_pill(jr, 0xffb066, ease);
             w.set_text_alpha(ease);

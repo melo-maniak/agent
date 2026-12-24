@@ -1,5 +1,6 @@
 module ui_orb;
 use borg_proto;
+use ui_geometry;
 use ui_sessions;
 use ui_shards;
 use ui_transcript;
@@ -19,7 +20,7 @@ pub const LISTEN: u64 = 5;
 pub const SPEAK: u64 = 6;
 
 const TAU: f64 = 6.283185307179586;
-const MORPH_S: f64 = 0.7;
+const MORPH_S: f64 = 0.25;
 
 pub fn name(step: u64) -> string {
     text := if step == THINK { "thinking" } else if step == READ { "reading" } else if step == CODE { "writing code" }
@@ -250,12 +251,16 @@ fn wire(cover: &mut []u8, px: i64, s: &Shape, t: f64, radius: f64, line: f64, gl
 
 pub struct Orb {
     shapes: []Shape = [],
-    was: u64 = 0,
-    now: u64 = 0,
-    since_ns: u64 = 0,
+    // How present each shape is; a new step only moves the goal, so nothing restarts or pops.
+    mix: []f64 = [],
     last_ns: u64 = 0,
     turn: f64 = 0.0,
     rate: f64 = 1.0,
+    lit: f64 = 0.0,
+    lit_ns: u64 = 0,
+    fr: f64 = 180.0,
+    fg: f64 = 92.0,
+    fb: f64 = 255.0,
     r: f64 = 200.0,
     g: f64 = 204.0,
     b: f64 = 210.0
@@ -264,23 +269,48 @@ pub struct Orb {
 pub fn new() -> Orb { Orb { .. } }
 
 impl Orb {
+    // The old app's bottom glow: the whole width in the colour of the step, rising when work starts and sinking after.
+    pub fn floor(&mut self, w: &ui_window::Window, step: u64) {
+        now := ui_window::ticks();
+        dt := (now.saturating_sub(self.lit_ns).f64() / 1000000000.0).min(0.05);
+        self.lit_ns = now;
+        on := step != READY;
+        self.lit = (self.lit + (if on { dt / 0.6 } else { -dt / 0.6 })).clamp(0.0, 1.0);
+        if on {
+            rgb := color(step);
+            glide := if self.lit < 0.05 { 1.0 } else { 1.0 - (0.0 - dt / 0.22).exp() };
+            self.fr += (((rgb >> 16) & 255).f64() - self.fr) * glide;
+            self.fg += (((rgb >> 8) & 255).f64() - self.fg) * glide;
+            self.fb += ((rgb & 255).f64() - self.fb) * glide;
+        }
+        if self.lit <= 0.0 { return; }
+        k := self.lit * self.lit * (3.0 - 2.0 * self.lit);
+        tint := ((self.fr * 0.87).round().i64() * 65536 + (self.fg * 0.87).round().i64() * 256 + (self.fb * 0.87).round().i64()).u32();
+        // Same height and strength as the old app; thin bands follow one soft curve, so its top has no edge.
+        high := (w.height.f64() * 0.30).min(150.0) * k;
+        mut i: i64 = 0;
+        while i < 15 {
+            y0 := (high * i.f64() / 15.0).round().i64();
+            y1 := (high * (i + 1).f64() / 15.0).round().i64();
+            low := 1.0 - i.f64() / 15.0;
+            top := 1.0 - (i + 1).f64() / 15.0;
+            w.card(ui_geometry::Rect { x: 0, y: w.height - y1, w: w.width, h: y1 - y0 }, 0.0, 2.0, 0.0,
+                tint, 0.47 * k * top * top, tint, 0.47 * k * low * low, 0, 0.0);
+            i += 1;
+        }
+    }
+
     pub fn paint(&mut self, w: &mut ui_window::Window, step: u64, x: i64, y: i64, radius: f64) {
         now := ui_window::ticks();
         if self.shapes.len() == 0 {
             self.shapes = shapes();
             self.last_ns = now;
+            for i in self.shapes.len() { self.mix.push(if i == step { 1.0 } else { 0.0 }); }
         }
         dt := (now.saturating_sub(self.last_ns).f64() / 1000000000.0).min(0.1);
         self.last_ns = now;
-        mut f := (now.saturating_sub(self.since_ns).f64() / 1000000000.0 / MORPH_S).min(1.0);
-        if step != self.now {
-            // Changed again half way: go on from the shape that is more visible.
-            if f > 0.5 { self.was = self.now; }
-            self.now = step;
-            self.since_ns = now;
-            f = 0.0;
-        }
-        ease := f * f * (3.0 - 2.0 * f);
+        near := 1.0 - (0.0 - dt / MORPH_S).exp();
+        for i in self.mix.len() { self.mix[i] += ((if i == step { 1.0 } else { 0.0 }) - self.mix[i]) * near; }
         speed := if step == READY { 0.9 } else if step == LISTEN { 1.3 } else if step == SPEAK { 1.5 } else { 2.2 };
         self.rate += (speed - self.rate) * (dt * 3.0).min(1.0);
         self.turn += dt * self.rate;
@@ -315,11 +345,8 @@ impl Orb {
             yy += 1;
         }
         thin := (radius / 40.0).clamp(0.55, 1.0) * s;
-        if ease < 1.0 && self.was != self.now {
-            wire(&mut cover, px, &self.shapes[self.was], self.turn, radius * s, thin * 0.4, thin * 1.2, 0.9 * (1.0 - ease));
-            wire(&mut cover, px, &self.shapes[self.now], self.turn, radius * s, thin * 0.4, thin * 1.2, 0.9 * ease);
-        } else {
-            wire(&mut cover, px, &self.shapes[self.now], self.turn, radius * s, thin * 0.4, thin * 1.2, 0.9);
+        for i in self.shapes.len() {
+            if self.mix[i] > 0.02 { wire(&mut cover, px, &self.shapes[i], self.turn, radius * s, thin * 0.4, thin * 1.2, 0.9 * self.mix[i]); }
         }
         w.moving_mask(&cover, px, x, y, tint);
     }
