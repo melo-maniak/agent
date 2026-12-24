@@ -1,0 +1,303 @@
+module ui_shards;
+use borg_paths;
+use fs;
+use json;
+use process;
+use ui_geometry;
+use ui_glass;
+use ui_transcript;
+use ui_window;
+
+// Left pane from BorgUI: job steps, tools and the project folders.
+// Everything lives in ~/Borg (context/steps.json, context/projects, borg_tool.py).
+
+const W: i64 = 300;
+const ORANGE: u32 = 0xff9f43;
+const SILVER: u32 = 0xc9ced8;
+const LIMIT: u64 = 40;
+
+const ACT_NONE: u8 = 0;
+const ACT_CLOSE: u8 = 1;
+const ACT_FOLDER: u8 = 2;
+const ACT_BACK: u8 = 3;
+const ACT_ITEM: u8 = 4;
+const ACT_TOOL: u8 = 5;
+const ACT_STEP: u8 = 6;
+
+struct Step { title: string, detail: string, status: u8 }
+struct Entry { name: string, dir: bool }
+struct Hit { r: ui_geometry::Rect, act: u8, at: u64 }
+
+pub struct Pane {
+    pub shown: bool = false,
+    steps: []Step = [],
+    folders: []string = [],
+    entries: []Entry = [],
+    folder: string = "".to_string(),
+    sub: []string = [],
+    step_open: u64 = u64::MAX,
+    hits: []Hit = [],
+    scroll: i64 = 0,
+    max_scroll: i64 = 0,
+    read_ns: u64 = 0,
+    box: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 }
+}
+
+pub fn new() -> Pane { Pane { .. } }
+
+pub fn button() -> ui_geometry::Rect { ui_geometry::Rect { x: 60, y: 12, w: 84, h: 36 } }
+
+fn rect(x: i64, y: i64, w: i64, h: i64) -> ui_geometry::Rect {
+    ui_geometry::Rect { x, y, w, h }
+}
+
+fn root() -> []u8 { fs::join(&borg_paths::home(), b"Borg").bytes }
+
+fn folder_color(name: &str) -> u32 {
+    if name == "La Sorbonne" { return 0x3d6bff; }
+    if name == "Ableton" { return 0xf2f2f2; }
+    if name == "thesis" || name == "Thesis" { return 0xb48cff; }
+    if name == "UE5 game" { return 0x3fd68a; }
+    if name == "General" { return 0xdcdcdc; }
+    ORANGE
+}
+
+fn member(v: &json::Value, key: &str) -> string {
+    Some(x) := v.get(key) else { return "".to_string(); };
+    Some(t) := x.as_str() else { return "".to_string(); };
+    t.to_string()
+}
+
+// context/steps.json: [{"t": title, "d": detail, "s": "" | "done" | "fail"}]
+fn read_steps() -> []Step {
+    mut out := []Step();
+    raw := fs::read(&fs::join(&root(), b"context/steps.json").bytes) ?? return out;
+    doc := match json::parse(&raw) {
+        Ok(v) => v,
+        Err(_) => { return out; }
+    };
+    Some(items) := doc.as_array() else { return out; };
+    for it in items {
+        s := member(it, "s");
+        status: u8 = if s == "done" { ui_transcript::PLAN_COMPLETED }
+            else if s == "fail" { ui_transcript::PLAN_BLOCKED } else { ui_transcript::PLAN_PENDING };
+        out.push(Step { title: member(it, "t"), detail: member(it, "d"), status });
+    }
+    out
+}
+
+fn windows_path(path: []u8) -> []u8 {
+    mut out := path;
+    for i in out.len() { if out[i] == 47 { out[i] = 92; } }
+    out
+}
+
+fn start(argv: [][]u8) {
+    match process::spawn(&argv) { Ok(_) => {}, Err(_) => {} }
+}
+
+impl Pane {
+    fn dir(&self) -> []u8 {
+        mut d := fs::join(&fs::join(&root(), b"context/projects").bytes, self.folder.bytes()).bytes;
+        for s in &self.sub { d = fs::join(&d, s.bytes()).bytes; }
+        d
+    }
+
+    fn list(&mut self) {
+        self.entries = [];
+        d := self.dir();
+        names := fs::list_dir(&d) ?? return;
+        // Folders first, as in the old pane.
+        for want_dir in [true, false] {
+            for n in &names {
+                if n.len() == 0 || n[0] == b'.' || self.entries.len() >= LIMIT { continue; }
+                md := fs::metadata(&fs::join(&d, n).bytes) ?? continue;
+                if md.is_dir() == want_dir { self.entries.push(Entry { name: n.to_text_lossy(), dir: want_dir }); }
+            }
+        }
+    }
+
+    fn refresh(&mut self) {
+        self.read_ns = ui_window::ticks();
+        self.steps = read_steps();
+        p := fs::join(&root(), b"context/projects").bytes;
+        self.folders = [];
+        names := fs::list_dir(&p) ?? return;
+        for n in &names {
+            md := fs::metadata(&fs::join(&p, n).bytes) ?? continue;
+            if md.is_dir() && n[0] != b'.' { self.folders.push(n.to_text_lossy()); }
+        }
+    }
+
+    pub fn toggle(&mut self) {
+        self.shown = !self.shown;
+        self.scroll = 0;
+        if self.shown { self.refresh(); }
+    }
+
+    // Steps change while Borg works: look again every half second, only while open.
+    pub fn stale(&self) -> bool {
+        self.shown && ui_window::ticks().saturating_sub(self.read_ns) > 500_000_000
+    }
+
+    pub fn contains(&self, x: i64, y: i64) -> bool { self.shown && ui_geometry::contains(self.box, x, y) }
+
+    fn at(&self, x: i64, y: i64) -> u64? {
+        for i in self.hits.len() {
+            if ui_geometry::contains(self.hits[i].r, x, y) { return Some(i); }
+        }
+        None
+    }
+
+    pub fn hover_key(&self, x: i64, y: i64) -> u64 {
+        match self.at(x, y) { Some(i) => i + 1, None => 0 }
+    }
+
+    pub fn wheel(&mut self, delta: f64) {
+        self.scroll = (self.scroll - (delta * 36.0).round().i64()).clamp(0, self.max_scroll);
+    }
+
+    pub fn click(&mut self, x: i64, y: i64) {
+        Some(i) := self.at(x, y) else { return; };
+        act := self.hits[i].act;
+        at := self.hits[i].at;
+        if act == ACT_CLOSE { self.shown = false; }
+        else if act == ACT_STEP { self.step_open = if self.step_open == at { u64::MAX } else { at }; }
+        else if act == ACT_TOOL {
+            id: []u8 = if at == 0 { b"meeting".to_vec() } else if at == 1 { b"record".to_vec() }
+                else if at == 2 { b"library".to_vec() } else { b"sphere".to_vec() };
+            start([fs::join(&root(), b".venv/Scripts/pythonw.exe").bytes, fs::join(&root(), b"borg_tool.py").bytes, id]);
+        } else if act == ACT_FOLDER {
+            name := self.folders[at].to_string();
+            self.sub = [];
+            if self.folder == name { self.folder = "".to_string(); self.entries = []; }
+            else { self.folder = name; self.list(); }
+        } else if act == ACT_BACK { _ := self.sub.pop(); self.list(); }
+        else if act == ACT_ITEM {
+            name := self.entries[at].name.to_string();
+            if self.entries[at].dir { self.sub.push(name); self.list(); }
+            else {
+                target := windows_path(fs::join(&self.dir(), name.bytes()).bytes);
+                start([b"C:\\Windows\\explorer.exe".to_vec(), target]);
+            }
+        }
+    }
+
+    fn hit(&mut self, r: ui_geometry::Rect, act: u8, at: u64) {
+        // Rows scrolled out of the pane must not take clicks.
+        if r.y + r.h > self.box.y + 44 && r.y < self.box.y + self.box.h - 8 { self.hits.push(Hit { r, act, at }); }
+    }
+
+    fn head(&self, w: &mut ui_window::Window, y: i64, text: &str) {
+        w.label(self.box.x + 16, y + 14, W - 32, text, 0x8a909c, 11.0, 650.0);
+    }
+
+    pub fn paint(&mut self, w: &mut ui_window::Window, plan: &[ui_transcript::PlanStep]) {
+        if !self.shown { return; }
+        if self.stale() { self.refresh(); }
+        self.box = rect(16, 56, W, w.height - 200);
+        b := self.box;
+        self.hits = [];
+        (px, py) := w.pointer_pos();
+        w.set_layer(1);
+        w.glass(b, 16.0, 4.0, ui_glass::sheet(), px, py, 0.0);
+        // The transcript is right behind: darken so the pane stays readable.
+        w.card(b, 16.0, 4.0, 1.0, 0x101218, 0.90, 0x101218, 0.93, ORANGE, 0.28);
+        w.label(b.x + 16, b.y + 28, 160, "SHARDS", ORANGE, 16.0, 700.0);
+        close := rect(b.x + b.w - 34, b.y + 10, 24, 24);
+        w.label(close.x + 8, close.y + 17, 16, "‹", SILVER, 16.0, 600.0);
+        self.hits.push(Hit { r: close, act: ACT_CLOSE, at: 0 });
+
+        w.clip_rows(b.y + 42, b.h - 50);
+        top := b.y + 44 - self.scroll;
+        mut y := top;
+        from_plan := self.steps.len() == 0;
+        total := if from_plan { plan.len() } else { self.steps.len() };
+        if total > 0 {
+            self.head(w, y, "STEPS");
+            y += 24;
+            for i in total {
+                status := if from_plan { plan[i].status } else { self.steps[i].status };
+                title := if from_plan { plan[i].content.to_string() } else { self.steps[i].title.to_string() };
+                detail := if from_plan { "".to_string() } else { self.steps[i].detail.to_string() };
+                now := status == ui_transcript::PLAN_IN_PROGRESS;
+                done := status == ui_transcript::PLAN_COMPLETED;
+                fail := status == ui_transcript::PLAN_BLOCKED;
+                col: u32 = if done || fail { ORANGE } else if now { 0xffffff } else { 0x8a909c };
+                open := self.step_open == i;
+                r := rect(b.x + 10, y, b.w - 20, if open && detail.len() > 0 { 44 } else { 26 });
+                if ui_geometry::contains(r, px.i64(), py.i64()) || now {
+                    w.card(r, 8.0, 3.0, 0.0, ORANGE, 0.10, ORANGE, 0.07, 0, 0.0);
+                }
+                num := f"{i + 1}";
+                w.label(b.x + 18, y + 18, 20, if now { "›" } else { &num }, col, 13.0, 700.0);
+                line := ui_window::ellipsis(w, &title, b.w - 62, 13.0, 500.0);
+                w.label(b.x + 40, y + 18, b.w - 60, &line, col, 13.0, 500.0);
+                if fail {
+                    lw := (w.label_width(&line, 13.0, 500.0) ?? 0).min(b.w - 62);
+                    w.fill(rect(b.x + 40, y + 13, lw, 1), ORANGE);
+                }
+                if open && detail.len() > 0 {
+                    d := ui_window::ellipsis(w, &detail, b.w - 62, 12.0, 400.0);
+                    w.label(b.x + 40, y + 36, b.w - 60, &d, 0xcdd3dc, 12.0, 400.0);
+                }
+                self.hit(r, ACT_STEP, i);
+                y += r.h + 2;
+            }
+            y += 10;
+        }
+
+        self.head(w, y, "TOOLS");
+        y += 24;
+        names := ["Call notes", "Screen record", "Library", "Sphere"];
+        for i in names.len() {
+            half := (b.w - 28) / 2;
+            r := rect(b.x + 10 + (i.i64() % 2) * (half + 8), y + (i.i64() / 2) * 36, half, 30);
+            hov := ui_geometry::contains(r, px.i64(), py.i64());
+            w.card(r, 10.0, 3.0, 1.0, 0xffffff, if hov { 0.14 } else { 0.06 }, 0xffffff, if hov { 0.10 } else { 0.04 }, ORANGE, if hov { 0.70 } else { 0.30 });
+            w.label(r.x + 12, r.y + 20, r.w - 20, names[i], if hov { 0xffffff } else { 0xffc48a }, 12.5, 550.0);
+            self.hit(r, ACT_TOOL, i);
+        }
+        y += 84;
+
+        self.head(w, y, "FOLDERS");
+        y += 24;
+        for i in self.folders.len() {
+            name := self.folders[i].to_string();
+            open := name == self.folder;
+            col := folder_color(&name);
+            r := rect(b.x + 10, y, b.w - 20, 32);
+            hov := ui_geometry::contains(r, px.i64(), py.i64());
+            w.card(r, 9.0, 3.0, 1.0, col, if hov { 0.26 } else { 0.16 }, col, if hov { 0.22 } else { 0.13 }, col, if open || hov { 0.75 } else { 0.42 });
+            w.label(r.x + 12, r.y + 21, 16, if open { "◆" } else { "◇" }, col, 12.0, 600.0);
+            w.label(r.x + 32, r.y + 21, r.w - 60, &name, 0xebeef4, 13.5, 600.0);
+            w.label(r.x + r.w - 20, r.y + 21, 14, if open { "–" } else { "+" }, SILVER, 13.0, 600.0);
+            self.hit(r, ACT_FOLDER, i);
+            y += 36;
+            if !open { continue; }
+            if self.sub.len() > 0 {
+                rb := rect(b.x + 22, y, b.w - 34, 26);
+                w.label(rb.x + 10, rb.y + 18, rb.w - 14, "‹ back", col, 12.5, 550.0);
+                self.hit(rb, ACT_BACK, 0);
+                y += 26;
+            }
+            for k in self.entries.len() {
+                re := rect(b.x + 22, y, b.w - 34, 26);
+                if ui_geometry::contains(re, px.i64(), py.i64()) { w.card(re, 7.0, 3.0, 0.0, col, 0.14, col, 0.14, 0, 0.0); }
+                label := if self.entries[k].dir { f"▸ {self.entries[k].name}" } else { self.entries[k].name.to_string() };
+                text := ui_window::ellipsis(w, &label, re.w - 18, 12.5, 420.0);
+                w.label(re.x + 10, re.y + 18, re.w - 14, &text, if self.entries[k].dir { col } else { SILVER }, 12.5, 420.0);
+                self.hit(re, ACT_ITEM, k);
+                y += 26;
+            }
+            if self.entries.len() == 0 {
+                w.label(b.x + 32, y + 18, b.w - 50, "(empty)", 0x8a909c, 12.5, 420.0);
+                y += 26;
+            }
+            y += 6;
+        }
+        w.unclip();
+        self.max_scroll = (y - top + 12 - (b.h - 50)).max(0);
+        self.scroll = self.scroll.min(self.max_scroll);
+    }
+}

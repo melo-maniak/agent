@@ -15,6 +15,7 @@ use ui_sessions;
 use ui_bg;
 use ui_goal;
 use ui_plan;
+use ui_shards;
 use ui_team;
 use ui_terminal;
 use ui_drafts;
@@ -624,6 +625,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
     mut picker := ui_picker::new();
     mut goal_pop := ui_goal::new();
     mut plan_pop := ui_plan::new();
+    mut shards := ui_shards::new();
     mut bg_pop := ui_bg::new();
     mut settings := ui_settings::new();
     mut last_hover_key: u64 = 0;
@@ -973,6 +975,13 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 if bg_pop.open() && chat > 0 && !editing {
                     bg_pop.paint(w, &app.shells, &app.watchers, chat, height, app.cfg.animations);
                 }
+                if !editing && !in_tool && !app.focused_subagent {
+                    sb := ui_shards::button();
+                    hov_sh := w.glass_pill(sb, 0xff9f43, 1.0);
+                    w.label(sb.x + 17, sb.y + 23, sb.w - 20, "Shards", if hov_sh || shards.shown { 0xffffff } else { 0xffc48a }, 13.0, 580.0);
+                    w.describe(.Button, "Shards: steps, tools and folders", "", false, sb.x, sb.y, sb.w, sb.h);
+                    shards.paint(w, &app.plan_steps);
+                }
                 // Floating Liquid Glass Settings modal (Ctrl+, or Settings cog)
                 if settings.open {
                     hc := w.is_contrast();
@@ -1010,12 +1019,13 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
         spinner_anim := (reading && (app.running || app.compacting || app.transcript.has_active_tool() || app.transcript.has_active_compaction() || !app.live)) || resume_running;
         pulse_anim := reading && app.dict_state == 1;
         anim_active := picker.animating() || goal_pop.animating() || plan_pop.animating() || bg_pop.animating() || settings.animating() || team_pop.animating() || reader.chevron_animating() || list_anim || w.fading || mode_glow.active();
-        if anim_active || reader.moving() { app.dirty = true; }
+        if anim_active || reader.moving() || (reading && shards.stale()) { app.dirty = true; }
         ms := if batching { 0.i32() }
             else if reader.moving() || terminal.busy() { app.wait_ms().min(12) }
             else if anim_active { app.wait_ms().min(14) }
             else if pulse_anim { app.wait_ms().min(33) }
             else if spinner_anim { app.wait_ms().min(16) }
+            else if reading && shards.shown { app.wait_ms().min(500) }
             else if !update_ready { app.wait_ms().min(2000) } // keep looking for an installed update
             else { app.wait_ms() };
         if (pulse_anim || spinner_anim) && !app.dirty { app.dirty = true; }
@@ -1080,6 +1090,10 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                         if Some(ri) := ui_rows::hit(list, x, y) { shape = .Hand; hkey = 1000 + ri; }
                     }
                 }
+            } else if reading && !editing && (shards.contains(x, y) || ui_geometry::contains(ui_shards::button(), x, y)) {
+                sk := shards.hover_key(x, y);
+                if sk != 0 || !shards.contains(x, y) { shape = .Hand; }
+                hkey = 5700 + sk;
             } else if goal_pop.open() {
                 shape = goal_pop.pointer(x, y);
                 if goal_pop.hover(x, y) { app.dirty = true; }
@@ -1352,6 +1366,27 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
             if e.kind == 0x303 {
                 data := ui_window::input(e);
                 if goal_pop.text_input(&data.bytes) { app.dirty = true; }
+                continue;
+            }
+        }
+        if reading && !search.open && !editing && !app.reviewing() && reader.focused_tool == 0 && !app.focused_subagent {
+            (sx, sy) := w.pointer_pos();
+            if e.kind == 0x403 && shards.contains(sx.i64(), sy.i64()) {
+                shards.wheel(if e.y.to_bits() == 1 { -e.x.f64() } else { e.x.f64() });
+                app.dirty = true;
+                continue;
+            }
+            if e.kind == 0x401 && (e.code & 255) == 1 && w.coordinates(&mut e) {
+                in_btn := ui_geometry::contains(ui_shards::button(), e.x.i64(), e.y.i64());
+                if in_btn || shards.contains(e.x.i64(), e.y.i64()) {
+                    if in_btn { shards.toggle(); } else { shards.click(e.x.i64(), e.y.i64()); }
+                    app.dirty = true;
+                    continue;
+                }
+            }
+            if e.kind == 0x300 && e.code == 41 && shards.shown {
+                shards.toggle();
+                app.dirty = true;
                 continue;
             }
         }
