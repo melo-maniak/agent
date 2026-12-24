@@ -1441,6 +1441,8 @@ impl Composer {
         out
     }
 
+    pub fn listing(&self) -> bool { self.slash().len() > 0 }
+
     pub fn pick(&mut self, app: &mut ui_sessions::Browser, n: u64) {
         list := self.slash();
         if n >= list.len() { return; }
