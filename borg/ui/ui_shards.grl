@@ -167,7 +167,8 @@ impl Pane {
         else if act == ACT_STEP { self.step_open = if self.step_open == at { u64::MAX } else { at }; }
         else if act == ACT_TOOL {
             id: []u8 = if at == 0 { b"meeting".to_vec() } else if at == 1 { b"record".to_vec() }
-                else if at == 2 { b"library".to_vec() } else { b"sphere".to_vec() };
+                else if at == 2 { b"library".to_vec() } else if at == 3 { b"sphere".to_vec() }
+                else if at == 4 { b"browser".to_vec() } else { b"oldchat".to_vec() };
             start([fs::join(&root(), b".venv/Scripts/pythonw.exe").bytes, fs::join(&root(), b"borg_tool.py").bytes, id]);
         } else if act == ACT_FOLDER {
             name := self.folders[at].to_string();
@@ -251,7 +252,7 @@ impl Pane {
 
         self.head(w, y, "TOOLS");
         y += 24;
-        names := ["Call notes", "Screen record", "Library", "Sphere"];
+        names := ["Call notes", "Screen record", "Library", "Sphere", "Browser", "Old chat"];
         for i in names.len() {
             half := (b.w - 28) / 2;
             r := rect(b.x + 10 + (i.i64() % 2) * (half + 8), y + (i.i64() / 2) * 36, half, 30);
@@ -260,7 +261,7 @@ impl Pane {
             w.label(r.x + 12, r.y + 20, r.w - 20, names[i], if hov { 0xffffff } else { 0xffc48a }, 12.5, 550.0);
             self.hit(r, ACT_TOOL, i);
         }
-        y += 84;
+        y += 120;
 
         self.head(w, y, "FOLDERS");
         y += 24;
