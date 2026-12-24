@@ -3099,11 +3099,12 @@ impl Reader {
                         cy0 := self.row_y(ci) - 2;
                         cy1 := self.row_y(cj - 1) + self.rows[cj - 1].h + 2;
                         cw := if gtot > gvis { width - 22 } else { width - 10 };
-                        w.card(ui_geometry::Rect { x: left + 10, y: cy0, w: cw.max(40), h: (cy1 - cy0).max(22) },
+                        // Live code stands free, as in the old app: no box, no outline.
+                        if !cr.live_code { w.card(ui_geometry::Rect { x: left + 10, y: cy0, w: cw.max(40), h: (cy1 - cy0).max(22) },
                             8.0, 3.0, 1.0,
                             if is_pi { 0x1e181c } else { 0x1d171b }, if is_pi { 0.52 } else { 0.62 },
                             if is_pi { 0x161115 } else { 0x171216 }, if is_pi { 0.52 } else { 0.62 },
-                            if is_pi { 0xffb066 } else { 0xffffff }, if is_pi { 0.14 } else { 0.025 });
+                            if is_pi { 0xffb066 } else { 0xffffff }, if is_pi { 0.14 } else { 0.025 }); }
                         ci = cj;
                     } else {
                         ci += 1;
@@ -3157,8 +3158,8 @@ impl Reader {
             card_w := if r0.inspector_body { width } else { width + 28 };
             brd_a: f64 = if r0.inspector_body { 0.038 } else { 0.014 };
             card_r: f64 = if r0.inspector_body { 12.0 } else { 10.0 };
-            w.card(ui_geometry::Rect { x: card_x, y: y0 - 4, w: card_w, h: (y1 - y0 + 8).max(28) },
-                card_r, 4.0, 1.0, bg_top, if r0.inspector_body { 0.50 } else { 0.62 }, bg_bot, if r0.inspector_body { 0.54 } else { 0.62 }, 0xffffff, brd_a);
+            if !r0.live_code { w.card(ui_geometry::Rect { x: card_x, y: y0 - 4, w: card_w, h: (y1 - y0 + 8).max(28) },
+                card_r, 4.0, 1.0, bg_top, if r0.inspector_body { 0.50 } else { 0.62 }, bg_bot, if r0.inspector_body { 0.54 } else { 0.62 }, 0xffffff, brd_a); }
             bi = bj;
         }
 
