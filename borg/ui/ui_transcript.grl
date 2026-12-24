@@ -675,7 +675,7 @@ fn ask_card(raw: &str) -> string {
     out
 }
 
-fn voice_reply(raw: &str) -> string {
+pub fn voice_reply(raw: &str) -> string {
     if raw.find("<say>").is_none() && raw.find("[[").is_none() { return raw.to_string(); }
     mut out := "".to_string();
     mut rest := raw.to_string();
@@ -707,7 +707,7 @@ fn voice_reply(raw: &str) -> string {
 }
 
 // The sphere app puts a clock and rules line above what was said, and a path note below it.
-fn voice_question(raw: &str) -> string {
+pub fn voice_question(raw: &str) -> string {
     mut body := raw.to_string();
     if body.starts_with("[Now: ") {
         Some(n) := body.find("\n") else { return body; };

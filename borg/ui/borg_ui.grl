@@ -16,6 +16,7 @@ use ui_bg;
 use ui_goal;
 use ui_plan;
 use ui_shards;
+use ui_transcript;
 use ui_team;
 use ui_terminal;
 use ui_drafts;
@@ -190,6 +191,8 @@ fn draw_wrapped_preview(w: &mut ui_window::Window, x: i64, y0: i64, max_w: i64, 
 
 // The daemon cuts long titles without a mark.
 fn full_title(title: &str) -> string {
+    // The sphere app opens each chat by having Borg read its rules file.
+    if title.starts_with("Read ") && title.find("BORG_VOICE.md").is_some() { return "Voice chat".to_string(); }
     if title.len() >= 60 && !title.ends_with("…") && !title.ends_with(".") && !title.ends_with("?") && !title.ends_with("!") { return f"{title}…"; }
     title.to_string()
 }
@@ -302,7 +305,7 @@ fn draw(w: &mut ui_window::Window, app: &ui_sessions::Browser, search: &mut ui_s
             cwd_s := ui_composer::short_cwd(&row.cwd);
             cw := (w.label_width(&cwd_s, 12.5, 450.0) ?? 60).min(r.w / 2);
             w.label(r.x + 18, r.y + 46, cw + 2, &cwd_s, 0xb5a9ae, 12.5, 450.0);
-            last := clean_one_line(if row.response.len() > 0 { &row.response } else { &row.prompt }, 160);
+            last := clean_one_line(&(if row.response.len() > 0 { ui_transcript::voice_reply(&row.response) } else { ui_transcript::voice_question(&row.prompt) }), 160);
             tail_w := r.w - 36 - cw - 12;
             if tail_w > 60 {
                 tail := ui_window::ellipsis(w, if last.len() > 0 { &last } else { &row.model }, tail_w, 12.5, 400.0);
@@ -349,14 +352,14 @@ fn draw(w: &mut ui_window::Window, app: &ui_sessions::Browser, search: &mut ui_s
                 w.label(inner_x, cy, 80, plbl, pcol, 12.0, 620.0);
                 cy += 20;
                 p_lines: u64 = ((max_body_y - cy) / 19).max(1).u64().min(10);
-                cy = draw_wrapped_preview(w, inner_x, cy, inner_w, &srow.prompt, 0xe8e0df, p_lines);
+                cy = draw_wrapped_preview(w, inner_x, cy, inner_w, &ui_transcript::voice_question(&srow.prompt), 0xe8e0df, p_lines);
                 cy += 14;
             }
             if srow.response.len() > 0 && cy + 28 < max_body_y {
                 w.label(inner_x, cy, 60, "borg", 0xff9f43, 12.0, 620.0);
                 cy += 20;
                 r_lines: u64 = ((max_body_y - cy) / 19).max(1).u64().min(28);
-                _ := draw_wrapped_preview(w, inner_x, cy, inner_w, &srow.response, 0xc8bfc3, r_lines);
+                _ := draw_wrapped_preview(w, inner_x, cy, inner_w, &ui_transcript::voice_reply(&srow.response), 0xc8bfc3, r_lines);
             }
         }
     }
