@@ -54,7 +54,10 @@ pub struct Message {
     pub level: u16 = 0,
     pub expanded: bool = false,
     pub plan_steps: []PlanStep = [],
-    pub plan_done: u64 = 0
+    pub plan_done: u64 = 0,
+    // Answers of a question card, ready to send ("Header: choice").
+    pub choices: []string = [],
+    pub questions: u64 = 0
 }
 
 impl Message {
@@ -675,6 +678,26 @@ fn ask_card(raw: &str) -> string {
     out
 }
 
+fn ask_choices(raw: &str) -> ([]string, u64) {
+    mut out := []string();
+    Some(at) := raw.find("[[ASK]]") else { return (out, 0); };
+    Some(end) := raw.find("[[/ASK]]") else { return (out, 0); };
+    if end < at + 7 { return (out, 0); }
+    doc := match json::parse(raw[at + 7..end].bytes()) {
+        Ok(v) => v,
+        Err(_) => { return (out, 0); }
+    };
+    Some(qv) := doc.get("questions") else { return (out, 0); };
+    Some(questions) := qv.as_array() else { return (out, 0); };
+    for q in questions {
+        head := text_member(q, "header");
+        Some(ov) := q.get("options") else { continue; };
+        Some(options) := ov.as_array() else { continue; };
+        for o in options { out.push(f"{head}: {text_member(o, "label")}"); }
+    }
+    (out, questions.len())
+}
+
 pub fn voice_reply(raw: &str) -> string {
     if raw.find("<say>").is_none() && raw.find("[[").is_none() { return raw.to_string(); }
     mut out := "".to_string();
@@ -901,7 +924,8 @@ fn message<a>(id: u64, block: borg_proto::RenderBlock<a>, streaming: bool) -> Me
         return Some(row);
     }
     if block.has_markdown() {
-        return Some(Message { block_id: id, user: false, text: voice_reply(block.markdown().text()), streaming, .. });
+        (choices, questions) := ask_choices(block.markdown().text());
+        return Some(Message { block_id: id, user: false, text: voice_reply(block.markdown().text()), streaming, choices, questions, .. });
     }
     if block.has_system_notice() {
         notice := block.system_notice();
@@ -1039,6 +1063,17 @@ impl Transcript {
     pub fn len(&self) -> u64 { self.rows.len() }
 
     pub fn view(&self, index: u64) -> &Message { &self.rows[index] }
+
+    // The unanswered question card of the last reply, if it has one.
+    pub fn asking(&self) -> u64? {
+        mut i := self.rows.len();
+        while i > 0 {
+            i -= 1;
+            if self.rows[i].user { return None; }
+            if self.rows[i].choices.len() > 0 { return Some(i); }
+        }
+        None
+    }
 
     // Oldest first. Callers may keep the result across pumps and session switches.
     pub fn get(&self, index: u64) -> Message? {

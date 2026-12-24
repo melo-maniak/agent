@@ -73,8 +73,14 @@ if [[ -f $gui_dir/win32/grail_win32.c && -d $grail_dir/graphics ]]; then
             print "          cut = wcsrchr(ico, 92); if (cut) { wcscpy(cut + 1, L\"borg.ico\");"
             print "          wc.hIcon = (HICON)LoadImageW(NULL, ico, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);"
             print "          wc.hIconSm = (HICON)LoadImageW(NULL, ico, IMAGE_ICON, 16, 16, LR_LOADFROMFILE); } }"
+        }
+        /ShowWindow\(w->hwnd, SW_SHOW\);/ {
+            print "    if (!getenv(\"BORG_UI_OPAQUE\")) {"
+            print "        SetWindowLongPtrW(w->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(w->hwnd, GWL_EXSTYLE) | WS_EX_LAYERED);"
+            print "        SetLayeredWindowAttributes(w->hwnd, 0, 236, LWA_ALPHA); }"
         }' > "$tmp/grail_win32.c"
     grep -q 'borg.ico' "$tmp/grail_win32.c"
+    grep -q 'LWA_ALPHA' "$tmp/grail_win32.c"
     cp "$repo_root/assets/borg.ico" "$out/borg.ico"
     cp "$repo_root/assets/borg-logo-small.png" "$out/borg-logo.png"
     dll grail_wl -I"$gui_dir/wayland" -I"$gui_dir/win32" \

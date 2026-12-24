@@ -31,6 +31,8 @@ struct Hit { r: ui_geometry::Rect, act: u8, at: u64 }
 
 pub struct Pane {
     pub shown: bool = false,
+    // Dictation runs in the sphere app: 1 listening, 2 writing, 0 off.
+    pub dictation: u32 = 0,
     steps: []Step = [],
     folders: []string = [],
     entries: []Entry = [],
@@ -99,6 +101,22 @@ fn start(argv: [][]u8) {
 }
 
 impl Pane {
+    pub fn dictate(&mut self) {
+        if self.dictation == 0 { match fs::remove_file(&fs::join(&root(), b"context/dictation.txt").bytes) { Ok(_) => {}, Err(_) => {} } }
+        self.dictation = if self.dictation == 1 { 2 } else { 1 };
+        start([fs::join(&root(), b".venv/Scripts/pythonw.exe").bytes, fs::join(&root(), b"borg_tool.py").bytes, b"dictate".to_vec()]);
+    }
+
+    // The dictated words, once the sphere app has written them (empty when it heard nothing).
+    pub fn dictated(&mut self) -> string? {
+        if self.dictation == 0 { return None; }
+        path := fs::join(&root(), b"context/dictation.txt").bytes;
+        words := fs::read(&path) ?? return None;
+        match fs::remove_file(&path) { Ok(_) => {}, Err(_) => {} }
+        self.dictation = 0;
+        Some(words.to_text_lossy())
+    }
+
     fn dir(&self) -> []u8 {
         mut d := fs::join(&fs::join(&root(), b"context/projects").bytes, self.folder.bytes()).bytes;
         for s in &self.sub { d = fs::join(&d, s.bytes()).bytes; }

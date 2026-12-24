@@ -46,6 +46,11 @@ fn rect(x: i64, y: i64, width: i64, height: i64) -> ui_geometry::Rect {
     ui_geometry::Rect { x, y, w: width, h: height }
 }
 
+fn hit_rect(rects: &[ui_geometry::Rect], x: i64, y: i64) -> u64 {
+    for i in rects.len() { if ui_geometry::contains(rects[i], x, y) { return i; } }
+    u64::MAX
+}
+
 fn new_button(width: i64) -> ui_geometry::Rect {
     rect(width - 16 - 156, 12, 156, 36)
 }
@@ -629,6 +634,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
     mut goal_pop := ui_goal::new();
     mut plan_pop := ui_plan::new();
     mut shards := ui_shards::new();
+    mut choice_rects := []ui_geometry::Rect();
     mut bg_pop := ui_bg::new();
     mut settings := ui_settings::new();
     mut last_hover_key: u64 = 0;
@@ -730,6 +736,12 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
             if draft == drafts.len() { drafts.push(ui_composer::new(app.active)); }
         }
         if reading && !editing && drafts.len() > draft {
+            if shards.dictation != 0 && app.dict_state == 0 { app.dict_state = shards.dictation; app.dirty = true; }
+            if Some(words) := shards.dictated() {
+                app.dict_state = 0;
+                if words.len() > 0 { drafts[draft].insert_text(&words); } else { app.toast("I didn't catch that"); }
+                app.dirty = true;
+            }
             dt_txt := app.take_dictation_text();
             if dt_txt.len() > 0 {
                 drafts[draft].insert_text(&dt_txt);
@@ -824,7 +836,26 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 // ---- Layer 0: Base scene (transcript + animated bottom mode aurora) ----
                 w.set_layer(0);
                 if chat > 0 {
-                    bottom := if editing { cell.prepare(w, app, width) } else { drafts[draft].prepare(w, app, chat) };
+                    asking := if editing || app.running { None } else { app.transcript.asking() };
+                    mut bottom := if editing { cell.prepare(w, app, width) } else { drafts[draft].prepare(w, app, chat) };
+                    if asking.is_some() { bottom -= 44; }
+                    choice_rects = [];
+                    if Some(ai) := asking {
+                        mut cx: i64 = 32;
+                        for ci in app.transcript.view(ai).choices.len() {
+                            full := app.transcript.view(ai).choices[ci].to_string();
+                            cut := match full.find(": ") { Some(n) => n + 2, None => 0 };
+                            text := if app.transcript.view(ai).questions > 1 { full.to_string() } else { full[cut..].to_string() };
+                            cw := (w.label_width(&text, 13.0, 560.0) ?? 80) + 32;
+                            if cx + cw > chat - 24 { break; }
+                            cr := rect(cx, bottom + 6, cw, 32);
+                            hov_ch := w.glass_pill(cr, 0xff9f43, 1.0);
+                            w.label(cr.x + 16, cr.y + 21, cw - 20, &text, if hov_ch { 0xffffff } else { 0xffc48a }, 13.0, 560.0);
+                            w.describe(.Button, &full, "", false, cr.x, cr.y, cr.w, cr.h);
+                            choice_rects.push(cr);
+                            cx += cw + 8;
+                        }
+                    }
                     reader.paint(w, app, bottom, chat);
                     if app.live && app.transcript.len() == 0 {
                         empty_w := (chat - 64).max(240);
@@ -1093,6 +1124,9 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                         if Some(ri) := ui_rows::hit(list, x, y) { shape = .Hand; hkey = 1000 + ri; }
                     }
                 }
+            } else if reading && !editing && !shards.contains(x, y) && hit_rect(&choice_rects, x, y) != u64::MAX {
+                shape = .Hand;
+                hkey = 5650 + hit_rect(&choice_rects, x, y);
             } else if reading && !editing && (shards.contains(x, y) || ui_geometry::contains(ui_shards::button(), x, y)) {
                 sk := shards.hover_key(x, y);
                 if sk != 0 || !shards.contains(x, y) { shape = .Hand; }
@@ -1380,6 +1414,20 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 continue;
             }
             if e.kind == 0x401 && (e.code & 255) == 1 && w.coordinates(&mut e) {
+                pick := if shards.contains(e.x.i64(), e.y.i64()) { u64::MAX } else { hit_rect(&choice_rects, e.x.i64(), e.y.i64()) };
+                if pick != u64::MAX && draft < drafts.len() {
+                    if Some(ai) := app.transcript.asking() {
+                        if pick < app.transcript.view(ai).choices.len() {
+                            one := app.transcript.view(ai).questions == 1;
+                            answer := app.transcript.view(ai).choices[pick].to_string();
+                            drafts[draft].insert_text(&answer);
+                            // Several questions: collect the answers, he presses Enter.
+                            if one { drafts[draft].submit_now(app); } else { drafts[draft].insert_text("; "); }
+                        }
+                    }
+                    app.dirty = true;
+                    continue;
+                }
                 in_btn := ui_geometry::contains(ui_shards::button(), e.x.i64(), e.y.i64());
                 if in_btn || shards.contains(e.x.i64(), e.y.i64()) {
                     if in_btn { shards.toggle(); } else { shards.click(e.x.i64(), e.y.i64()); }
@@ -2008,7 +2056,14 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                         continue;
                     }
                     if h.dictation.w > 0 && ui_geometry::contains(h.dictation, cx, cy) {
-                        app.toggle_dictation();
+                        // Borg's own recorder needs ffmpeg and a device called "default"; the sphere app already listens.
+                        @if target.os == .windows {
+                            shards.dictate();
+                            app.dict_state = shards.dictation;
+                            app.toast(if shards.dictation == 1 { "Listening. Click the mic to stop" } else { "Writing it down" });
+                        } else {
+                            app.toggle_dictation();
+                        }
                         app.dirty = true;
                         continue;
                     }

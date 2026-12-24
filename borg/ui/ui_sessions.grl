@@ -122,6 +122,27 @@ pub struct SettingsState {
     pub remote_summary: string = "".to_string()
 }
 
+// The daemon reads /etc/localtime for this, so on Windows it always answers 0.
+@if target.os == .windows {
+    $c struct FileTime { low: u32, high: u32 }
+    extern "C" lib "kernel32" fn GetSystemTimeAsFileTime(out: &mut FileTime);
+    extern "C" lib "kernel32" fn FileTimeToLocalFileTime(utc: &FileTime, out: &mut FileTime) -> i32;
+    fn local_offset_s(fallback: i64) -> i64 {
+        mut utc := FileTime { low: 0, high: 0 };
+        mut here := FileTime { low: 0, high: 0 };
+        unsafe {
+            GetSystemTimeAsFileTime(&mut utc);
+            if FileTimeToLocalFileTime(&utc, &mut here) == 0 { return fallback; }
+        }
+        a := utc.high.i64() * 4294967296 + utc.low.i64();
+        b := here.high.i64() * 4294967296 + here.low.i64();
+        (b - a) / 10000000
+    }
+}
+@if target.os != .windows {
+    fn local_offset_s(daemon: i64) -> i64 { daemon }
+}
+
 pub struct Browser {
     pub approvals: []Approval = [],
     serial: u64 = 0,
@@ -1921,7 +1942,7 @@ impl Browser {
         if Some(v) := result.get("lsp_summary") { if Some(sv) := v.as_str() { self.cfg.lsp_summary = sv.to_string(); } }
         if Some(v) := result.get("mcp_summary") { if Some(sv) := v.as_str() { self.cfg.mcp_summary = sv.to_string(); } }
         if Some(v) := result.get("remote_summary") { if Some(sv) := v.as_str() { self.cfg.remote_summary = sv.to_string(); } }
-        if Some(v) := result.get("utc_offset_s") { if Some(o) := v.as_i64() { if o != self.utc_offset_s { self.utc_offset_s = o; self.dirty = true; } } }
+        if Some(v) := result.get("utc_offset_s") { if Some(d) := v.as_i64() { o := local_offset_s(d); if o != self.utc_offset_s { self.utc_offset_s = o; self.dirty = true; } } }
         if Some(cap) := result.get("capture") {
             if Some(v) := cap.get("mode") { if Some(n) := v.as_i64() { self.cfg.capture_mode = n.max(0).u64(); } }
             if Some(v) := cap.get("hold_button") { if Some(n) := v.as_i64() { self.cfg.capture_hold_button = n.max(0).u64(); } }

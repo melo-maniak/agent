@@ -605,6 +605,7 @@ pub struct Composer {
     editor: ui_buffer::Buffer,
     pub runtime: string,
     clause: ui_window::Preedit = ui_window::Preedit { .. },
+    outgoing: []u8 = [],
     sent: bool = false,
     last_send_ms: u64 = 0,
     image: ui_attachment::Image = ui_attachment::Image { .. },
@@ -733,7 +734,11 @@ impl Composer {
             self.editor.history(true);
             self.image = ui_attachment::Image { .. };
             self.rejected = false;
+        } else if self.outgoing.len() > 0 {
+            back := self.outgoing.clone();
+            self.restore(&back);
         }
+        self.outgoing = [];
         self.sent = false;
     }
 
@@ -1136,7 +1141,11 @@ impl Composer {
             return;
         }
         self.sent = app.send(self.id, &self.editor.text().to_text_lossy(), &self.image);
-        if self.sent { self.last_send_ms = net_tunnel::now_ms(); }
+        if self.sent {
+            self.last_send_ms = net_tunnel::now_ms();
+            self.outgoing = self.editor.text().to_vec();
+            self.editor.clear();
+        }
     }
 
     pub fn multiline(&self) -> bool { self.lines.len() > 1 || self.composing() }
