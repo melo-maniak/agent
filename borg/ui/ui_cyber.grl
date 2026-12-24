@@ -1,0 +1,297 @@
+module ui_cyber;
+use borg_paths;
+use fs;
+use mem;
+use strings;
+use ui_geometry;
+use ui_type;
+use ui_window;
+
+// The Cyberspace page of the old app: what Borg's app is doing, live (~/Borg/hotkey.log), and under it the
+// newest log of a test or a long job (~/Borg/context/run/*.log).
+
+pub const NEON: u32 = 0x29d8ff;
+const RED: u32 = 0xff6b6b;
+const PLAIN: u32 = 0xcdd3dc;
+const DIM: u32 = 0x8a919c;
+const ROW: i64 = 18;
+const KEEP: u64 = 220;
+const TAIL: u64 = 60;
+
+struct Line { time: string, text: string, col: u32, head: bool }
+
+pub struct Page {
+    pub on: bool = false,
+    // Only the job's log, over the whole page.
+    full: bool = false,
+    // How far hotkey.log has been read.
+    done: u64 = 0,
+    part: []u8 = [],
+    log: []Line = [],
+    job: []Line = [],
+    job_name: string = "".to_string(),
+    job_key: i64 = 0,
+    read_ns: u64 = 0,
+    look_ns: u64 = 0,
+    rows: []Line = [],
+    rows_w: i64 = 0,
+    changed: bool = false,
+    // Rows between the last one and the bottom of the page.
+    up: f64 = 0.0,
+    slide: f64 = 0.0,
+    last_ns: u64 = 0,
+    pub area: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 },
+    pub borg_tab: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 },
+    pub cyber_tab: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 },
+    link: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 }
+}
+
+pub fn new() -> Page { Page { .. } }
+
+fn rect(x: i64, y: i64, w: i64, h: i64) -> ui_geometry::Rect { ui_geometry::Rect { x, y, w, h } }
+
+fn home(rest: &[u8]) -> []u8 { fs::join(&fs::join(&borg_paths::home(), b"Borg").bytes, rest).bytes }
+
+fn lower(b: &[u8]) -> []u8 {
+    mut out := []u8();
+    for c in b { out.push(if c >= 65 && c <= 90 { c + 32 } else { c }); }
+    out
+}
+
+fn bad(low: &[u8]) -> bool {
+    low.find("error").is_some() || low.find("failed").is_some() || low.find("traceback").is_some() || low.find("exception").is_some()
+}
+
+// The app's own notes in plain words; what is not known here stays as it is.
+fn plain(text: &[u8]) -> string {
+    pairs := [
+        ("heard: ", "You said: "), ("borg replied: ", "Borg answered: "), ("mic: ", "Microphone on: "), ("mic failed", "Microphone failed"),
+        ("listen end: ", "You stopped talking: "), ("stt cohere ", "Speech to text took "), ("stt small: ", "Speech to text: "),
+        ("Copilot key down, state ", "Copilot key pressed, Borg was "), ("window button: ", "Button clicked: "),
+        ("particles: open", "Window opens"), ("particles: gone", "Window becomes the sphere"), ("particles: closed", "Window closed"),
+        ("background work seen", "Borg is working"), ("background work quiet", "Borg is done working"),
+        ("account switch", "Account switched"), ("account label failed", "Could not read the accounts"), ("usage fetch failed", "Could not read the usage"),
+        ("fresh usage failed", "Could not refresh the usage"), ("restart: ", "Restart: "), ("receipt: ", "Finished: "), ("timing: ", "Time: "),
+        ("cohere speech model ready", "Speech engine ready"), ("speech model ready", "Spare speech engine ready"), ("coach v3 listening for Copilot key", "Borg started, waiting for the Copilot key"),
+        ("borgd seq: ", "Message sent to the engine: "), ("bg watch", "Problem while watching the chat: "), ("HEALTH: ", "Check: "), ("DOCTOR: ", "Doctor: "), ("new app: ", "Window: ")
+    ];
+    for p in &pairs {
+        if text.starts_with(p.0.bytes()) { return f"{p.1}{text[p.0.len()..].to_text_lossy()}"; }
+    }
+    text.to_text_lossy()
+}
+
+fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+fn timed(b: &[u8]) -> bool { b.len() > 9 && digit(b[0]) && digit(b[1]) && b[2] == 58 && digit(b[3]) && digit(b[4]) && b[5] == 58 && digit(b[6]) && digit(b[7]) && b[8] == 32 }
+
+fn trimmed(b: &[u8], most: u64) -> []u8 {
+    mut end := b.len().min(most);
+    while end < b.len() && end > 0 && (b[end] & 192) == 128 { end -= 1; }
+    while end > 0 && (b[end - 1] == 13 || b[end - 1] == 32) { end -= 1; }
+    mut out := []u8();
+    for c in b[..end] { out.push(if c < 32 { 32.u8() } else { c }); }
+    out
+}
+
+impl Page {
+    pub fn show(&mut self, on: bool) {
+        if self.on == on { return; }
+        self.on = on;
+        self.up = 0.0;
+        self.full = false;
+        self.done = 0;
+        self.part = [];
+        self.log = [];
+        self.read_ns = 0;
+        self.look_ns = 0;
+        self.changed = true;
+    }
+
+    fn take(&mut self, bytes: &[u8]) {
+        self.part.append(bytes);
+        mut at: u64 = 0;
+        for i in self.part.len() {
+            if self.part[i] != 10 { continue; }
+            raw := trimmed(&self.part[at..i], 600);
+            at = i + 1;
+            // Lines without a time are the technical tail of an error above them.
+            if !timed(&raw) { continue; }
+            body := raw[9..].trim();
+            low := lower(body);
+            col := if bad(&low) { RED } else if low.starts_with(b"heard:") { 0xffffff } else if low.starts_with(b"borg replied") { 0xff9f43 }
+                else if low.starts_with(b"tab") || low.starts_with(b"restart") || low.starts_with(b"helper") || low.starts_with(b"account switch") { NEON } else { PLAIN };
+            self.log.push(Line { time: raw[..8].to_text_lossy(), text: plain(body), col, head: false });
+            self.changed = true;
+        }
+        self.part = self.part[at..].to_vec();
+        if self.log.len() > KEEP {
+            mut keep := []Line();
+            skip := self.log.len() - KEEP;
+            mut n: u64 = 0;
+            old := mem::replace(&mut (&mut self.log), []Line());
+            for l in old { if n >= skip { keep.push(l); } n += 1; }
+            self.log = keep;
+        }
+    }
+
+    fn poll(&mut self, t: u64) {
+        if self.read_ns == 0 || t.saturating_sub(self.read_ns) > 600_000_000 {
+            self.read_ns = t;
+            // Only read when it grew.
+            path := home(b"hotkey.log");
+            size := match fs::metadata(&path) { Ok(md) => md.size(), Err(_) => 0 };
+            if size < self.done { self.done = 0; self.part = []; }
+            if size > self.done {
+                all := fs::read(&path) ?? []u8();
+                from := self.done.max(all.len().saturating_sub(40000));
+                if from < all.len() {
+                    if from > self.done { self.part = []; }
+                    self.done = all.len();
+                    self.take(&all[from..]);
+                }
+            }
+        }
+        if self.look_ns == 0 || t.saturating_sub(self.look_ns) > 1_500_000_000 {
+            self.look_ns = t;
+            dir := home(b"context/run");
+            mut best: i64 = 0;
+            mut name := []u8();
+            mut size: u64 = 0;
+            for n in fs::list_dir(&dir) ?? [][]u8() {
+                if !n.ends_with(b".log") { continue; }
+                md := fs::metadata(&fs::join(&dir, &n).bytes) ?? continue;
+                if md.modified.seconds > best { best = md.modified.seconds; name = n.to_vec(); size = md.size(); }
+            }
+            key := best * 1000 + (size % 1000).i64();
+            if name.len() > 0 && key != self.job_key && size < 4000000 {
+                self.job_key = key;
+                self.job_name = name.to_text_lossy();
+                self.job = [];
+                raw := fs::read(&fs::join(&dir, &name).bytes) ?? []u8();
+                from := raw.len().saturating_sub(60000);
+                mut lines := [][]u8();
+                mut at := from;
+                for i in from..raw.len() + 1 {
+                    if i < raw.len() && raw[i] != 10 { continue; }
+                    lines.push(trimmed(&raw[at..i], 600));
+                    at = i + 1;
+                }
+                for b in &lines {
+                    if b.trim().len() == 0 { continue; }
+                    self.job.push(Line { time: "".to_string(), text: b.to_text_lossy(), col: if bad(&lower(b)) { RED } else { PLAIN }, head: false });
+                }
+                self.changed = true;
+            }
+        }
+    }
+
+    fn wrap(&mut self, w: &ui_window::Window, line: &Line, width: i64) {
+        style := ui_type::Style { px: 12.0 * w.scale, weight: 450.0, tabular: false };
+        b := line.text.bytes();
+        segs := w.layout(false, b, style, width.f64() * w.scale);
+        mut n: u64 = 0;
+        for s in &segs {
+            if n >= 6 { break; }
+            self.rows.push(Line { time: if n == 0 { line.time.to_string() } else { "".to_string() }, text: b[s.start..s.end].to_text_lossy(), col: line.col, head: false });
+            n += 1;
+        }
+    }
+
+    fn rebuild(&mut self, w: &ui_window::Window, width: i64) {
+        before := self.rows.len();
+        self.rows = [];
+        room := (width - 74).max(100);
+        if !self.full {
+            log := mem::replace(&mut (&mut self.log), []Line());
+            for l in &log { self.wrap(w, l, room); }
+            self.log = log;
+        }
+        if self.job.len() > 0 {
+            self.rows.push(Line { time: "".to_string(), text: "".to_string(), col: PLAIN, head: false });
+            self.rows.push(Line { time: "".to_string(), text: self.job_name.to_string(), col: NEON, head: true });
+            skip := if self.full { 0 } else { self.job.len().saturating_sub(TAIL) };
+            job := mem::replace(&mut (&mut self.job), []Line());
+            mut n: u64 = 0;
+            for l in &job { if n >= skip { self.wrap(w, l, room); } n += 1; }
+            self.job = job;
+        }
+        // Scrolled up: what he reads stays where it is.
+        if self.up > 0.5 && self.rows.len() > before && before > 0 { self.up += (self.rows.len() - before).f64(); }
+        self.rows_w = width;
+        self.changed = false;
+    }
+
+    pub fn wheel(&mut self, delta: f64) { self.up = (self.up + delta * 3.0).max(0.0); }
+
+    // A click on the page. True when it was the way into or out of the job's log.
+    pub fn click(&mut self, x: i64, y: i64) -> bool {
+        if self.link.w == 0 || !ui_geometry::contains(self.link, x, y) { return false; }
+        self.full = !self.full;
+        self.up = 0.0;
+        self.changed = true;
+        true
+    }
+
+    pub fn over_link(&self, x: i64, y: i64) -> bool { self.link.w > 0 && ui_geometry::contains(self.link, x, y) }
+
+    pub fn paint(&mut self, w: &mut ui_window::Window, left: i64, width: i64, bottom: i64) {
+        top: i64 = 62;
+        self.poll(ui_window::ticks());
+        if self.changed || self.rows_w != width { self.rebuild(w, width); }
+        self.area = rect(0, 34, left + width + 40, (bottom - 34).max(1));
+        self.link = rect(0, 0, 0, 0);
+        w.label(left, 52, 90, "Cyberspace", NEON, 12.5, 650.0);
+        w.label(left + 82, 52, width - 90, "what the app is doing, live", DIM, 12.0, 450.0);
+        fits := ((bottom - top - 4) / ROW).max(1);
+        total := self.rows.len().i64();
+        self.up = self.up.min((total - fits).max(0).f64());
+        end := total - self.up.round().i64();
+        start := (end - fits).max(0);
+        w.clip_rows(top, (bottom - top).max(1));
+        mut y := top + ROW - 4;
+        for i in start..end {
+            r := &self.rows[i.u64()];
+            if r.head {
+                w.label(left, y, 70, "Terminal", NEON, 12.5, 650.0);
+                tail := if self.full { f"{r.text}  ·  back" } else { f"{r.text}  ·  open" };
+                tw := w.label_width(&tail, 12.0, 500.0) ?? 120;
+                w.label(left + 66, y, tw + 4, &tail, 0xb9d9e6, 12.0, 500.0);
+                w.describe(.Button, &tail, "", false, left + 60, y - 14, tw + 14, ROW);
+                self.link = rect(left + 60, y - 14, tw + 14, ROW);
+            } else {
+                if r.time.len() > 0 { w.label_tabular(left, y, 62, &r.time, 0x7f8794, 12.0, 450.0); }
+                w.label(left + 66, y, width - 66, &r.text, r.col, 12.0, 450.0);
+            }
+            y += ROW;
+        }
+        w.unclip();
+    }
+
+    // "Borg" and "Cyberspace" at the top left; the line slides under the one that is open.
+    pub fn tabs(&mut self, w: &mut ui_window::Window) {
+        bw := w.label_width("Borg", 15.0, 600.0) ?? 34;
+        cw := w.label_width("Cyberspace", 15.0, 600.0) ?? 82;
+        cx := 33 + bw + 18;
+        self.borg_tab = rect(12, 0, 21 + bw + 9, 33);
+        self.cyber_tab = rect(cx - 9, 0, cw + 18, 33);
+        now := ui_window::ticks();
+        dt := (now.saturating_sub(self.last_ns).f64() / 1.0e9).min(0.05);
+        self.last_ns = now;
+        to := if self.on { 1.0 } else { 0.0 };
+        self.slide += (to - self.slide) * (if w.prefs.reduced { 1.0 } else { (dt * 14.0).min(1.0) });
+        if (to - self.slide).abs() < 0.004 { self.slide = to; }
+        (px, py) := w.pointer_pos();
+        hot := px > 0.0 && ui_geometry::contains(self.cyber_tab, px.i64(), py.i64());
+        warm := px > 0.0 && ui_geometry::contains(self.borg_tab, px.i64(), py.i64());
+        w.pill(rect(18, 13, 7, 7), 0xff9f43, 1.0, 0xff9f43, 1.0, 0, 0.0);
+        w.label(33, 21, bw + 4, "Borg", if !self.on || warm { 0xff9f43 } else { 0xb98a5a }, 15.0, 600.0);
+        w.label(cx, 21, cw + 4, "Cyberspace", if self.on || hot { NEON } else { 0x7f8794 }, 15.0, 600.0);
+        x := 32.0 + (cx - 33).f64() * self.slide;
+        wide := (bw + 2).f64() + (cw - bw).f64() * self.slide;
+        col := if self.slide > 0.5 { NEON } else { 0xff9f43 };
+        w.card(rect(x.round().i64(), 27, wide.round().i64(), 2), 1.0, 2.0, 0.0, col, 0.95, col, 0.95, 0, 0.0);
+        w.describe(.Button, "Borg", "", !self.on, self.borg_tab.x, 0, self.borg_tab.w, 33);
+        w.describe(.Button, "Cyberspace", "", self.on, self.cyber_tab.x, 0, self.cyber_tab.w, 33);
+    }
+}

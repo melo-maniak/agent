@@ -336,6 +336,11 @@ pub struct Pane {
     query: string = "".to_string(),
     name: string = "".to_string(),
     step_open: u64 = u64::MAX,
+    // The folder under the pressed mouse button: moved a little it is dragged to another place, else it opens.
+    held: u64 = u64::MAX,
+    held_y: i64 = 0,
+    dragged: bool = false,
+    settled: bool = false,
     hits: []Hit = [],
     follow: u64 = u64::MAX,
     scroll: i64 = 0,
@@ -670,6 +675,72 @@ impl Pane {
         self.put(b.to_text_lossy(), off);
     }
 
+    pub fn holding(&self) -> bool { self.held != u64::MAX }
+
+    pub fn drag(&mut self, y: i64) {
+        if self.held == u64::MAX { return; }
+        if !self.dragged {
+            if (y - self.held_y).abs() < 7 { return; }
+            self.dragged = true;
+            self.follow = u64::MAX;
+            for k in self.folders.len() {
+                if self.folders[k].open { self.folders[k].open = false; self.size_folder(k); }
+            }
+        }
+        // One place at a time, and only after the rows were drawn again in their new order.
+        if !self.settled { return; }
+        mut to := self.held;
+        for h in &self.hits {
+            if h.act != ACT_FOLDER { continue; }
+            mid := h.r.y + h.r.h / 2;
+            if h.at + 1 == self.held && y < mid { to = h.at; }
+            if h.at == self.held + 1 && y > mid { to = h.at; }
+        }
+        if to == self.held { return; }
+        low := to.min(self.held);
+        old := mem::replace(&mut (&mut self.folders), []Folder());
+        mut late: Folder? = None;
+        mut n: u64 = 0;
+        for f in old {
+            if n == low { late = Some(f); }
+            else {
+                self.folders.push(f);
+                if n == low + 1 { if Some(l) := mem::replace(&mut (&mut late), None) { self.folders.push(l); } }
+            }
+            n += 1;
+        }
+        self.held = to;
+        self.settled = false;
+    }
+
+    pub fn release(&mut self) {
+        at := self.held;
+        self.held = u64::MAX;
+        if at == u64::MAX { return; }
+        if !self.dragged { self.open_folder(at); return; }
+        self.dragged = false;
+        mut args := [][]u8();
+        args.push(b"--order".to_vec());
+        for f in &self.folders { args.push(f.label.bytes().to_vec()); }
+        python(args);
+    }
+
+    // One folder open at a time; it glides to the top while it unrolls.
+    fn open_folder(&mut self, at: u64) {
+        if at >= self.folders.len() { return; }
+        opening := !self.folders[at].open;
+        for k in self.folders.len() {
+            self.folders[k].open = k == at && opening;
+            if k == at && opening {
+                self.folders[k].sub = [];
+                self.folders[k].all = false;
+                self.list(k);
+            }
+            self.size_folder(k);
+        }
+        self.follow = if opening { at } else { u64::MAX };
+    }
+
     pub fn click(&mut self, x: i64, y: i64, off: i64) {
         self.typing = TYPE_NONE;
         Some(i) := self.at(x, y) else { return; };
@@ -683,18 +754,12 @@ impl Pane {
         else if act == ACT_TOOL {
             tool(["library", "browser", "oldchat", "meeting", "record", "sphere"][at]);
         } else if act == ACT_FOLDER {
-            // One folder open at a time; it glides to the top while it unrolls.
-            opening := !self.folders[at].open;
-            for k in self.folders.len() {
-                self.folders[k].open = k == at && opening;
-                if k == at && opening {
-                    self.folders[k].sub = [];
-                    self.folders[k].all = false;
-                    self.list(k);
-                }
-                self.size_folder(k);
+            if self.query.len() > 0 { self.open_folder(at); }
+            else {
+                self.held = at;
+                self.held_y = y;
+                self.dragged = false;
             }
-            self.follow = if opening { at } else { u64::MAX };
         } else if act == ACT_BACK {
             _ := self.folders[at].sub.pop();
             self.folders[at].all = false;
@@ -761,6 +826,7 @@ impl Pane {
         dt := (now.saturating_sub(self.last_ns).f64() / 1.0e9).min(0.05);
         self.last_ns = now;
         self.moving = false;
+        self.settled = true;
         self.hits = [];
         if self.pos <= 0.0 { return; }
         if self.stale() { self.refresh(); }
@@ -847,6 +913,7 @@ impl Pane {
             if r.y + r.h > lo && r.y < hi {
                 w.card(r, 9.0, 3.0, 1.2, fill, fa, fill, fa, col, 0.43 + 0.35 * (if open { 1.0 } else { h }));
                 if h > 0.01 { w.card(r, 9.0, 3.0, 0.0, 0xffffff, 0.10 * h, 0xffffff, 0.10 * h, 0, 0.0); }
+                if self.dragged && self.held == i { w.card(r, 9.0, 3.0, 1.6, ORANGE, 0.22, ORANGE, 0.22, 0xffc88c, 0.95); }
                 w.label(r.x + 10, r.y + 21, 18, if open { "◆" } else { "◇" }, col, 13.0, 600.0);
                 w.label(r.x + 30, r.y + 21, r.w - 60, &label, WHITE, 14.0, 620.0);
                 w.label(r.x + r.w - 20, r.y + 21, 14, if open { "–" } else { "+" }, SILVER, 14.0, 600.0);

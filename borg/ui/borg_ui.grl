@@ -11,6 +11,7 @@ use ui_edit;
 use ui_geometry;
 use ui_rows;
 use ui_reading;
+use ui_cyber;
 use ui_orb;
 use ui_sessions;
 use ui_bg;
@@ -665,6 +666,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
     mut plan_pop := ui_plan::new();
     mut shards := ui_shards::new();
     mut side := ui_shards::side();
+    mut cyber := ui_cyber::new();
     mut choice_rects := []ui_geometry::Rect();
     mut bg_pop := ui_bg::new();
     mut settings := ui_settings::new();
@@ -941,11 +943,15 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     w.veil = shards.veil;
                     w.set_text_alpha(1.0);
                     if app.transcript.type_on(ui_window::ticks()) { reader.typing_moved = true; }
-                    reader.paint(w, app, bottom, chat);
+                    // Back to the chat as soon as he sends something.
+                    if cyber.on && drafts[draft].sending() { cyber.show(false); }
+                    cyber_page := cyber.on && beside;
+                    if cyber_page { cyber.paint(w, 32 + reader.push, chat - 64 - reader.give, bottom); }
+                    else { reader.paint(w, app, bottom, chat); }
                     w.veil = 1.0;
                     w.set_text_alpha(1.0);
-                    if echo.len() > 0 { ui_reading::Reader::paint_echo(w, &echo, 32 + reader.push, bottom, chat - 64 - reader.give); }
-                    if app.live && app.transcript.len() == 0 && echo.len() == 0 {
+                    if echo.len() > 0 && !cyber_page { ui_reading::Reader::paint_echo(w, &echo, 32 + reader.push, bottom, chat - 64 - reader.give); }
+                    if app.live && app.transcript.len() == 0 && echo.len() == 0 && !cyber_page {
                         empty_w := (chat - 64).max(240);
                         w.label((chat - empty_w) / 2, 102, empty_w, "No messages yet — ask Borg anything below.", MUTED, 15.0, 400.0);
                     }
@@ -1040,7 +1046,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     ui_stats::rule(w, 34);
                     stats.poll();
                     if hdr_r.x + hdr_r.w < width / 2 - 60 {
-                        stats.paint(w, width / 2, 21, app.effective_context_used() / 1000, width >= (if app.voice.acct.len() > 0 { 1000.i64() } else { 780.i64() }) && hdr_r.x + hdr_r.w < width / 2 - 320);
+                        stats.paint(w, width / 2, 21, app.effective_context_used() / 1000, width >= (if app.voice.acct.len() > 0 { 1060.i64() } else { 780.i64() }) && hdr_r.x + hdr_r.w < width / 2 - 320);
                     }
                     draw_small(w);
                     right_cursor = width - 56;
@@ -1059,11 +1065,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                         right_cursor = width - 66 - aw;
                     }
                     if bare {
-                        // The name of the chat as in the old app: a dot, the word, a line under it.
-                        w.pill(rect(18, 13, 7, 7), 0xff9f43, 1.0, 0xff9f43, 1.0, 0, 0.0);
-                        nw := w.label_width("Borg", 15.0, 600.0) ?? 34;
-                        w.label(33, 21, nw + 4, "Borg", 0xff9f43, 15.0, 600.0);
-                        w.card(rect(32, 27, nw + 2, 2), 1.0, 2.0, 0.0, 0xff9f43, 0.95, 0xff9f43, 0.95, 0, 0.0);
+                        cyber.tabs(w);
                     }
                 }
                 hdr_review_rect = rect(0, 0, 0, 0);
@@ -1259,6 +1261,13 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                         if Some(ri) := ui_rows::hit(list, x, y) { shape = .Hand; hkey = 1000 + ri; }
                     }
                 }
+            } else if reading && !editing && w.calm && reader.focused_tool == 0 && !app.focused_subagent && !shards.contains(x, y)
+                && (ui_geometry::contains(cyber.borg_tab, x, y) || ui_geometry::contains(cyber.cyber_tab, x, y)) {
+                shape = .Hand;
+                hkey = 5643;
+            } else if reading && !editing && cyber.on && reader.focused_tool == 0 && !app.focused_subagent && !shards.contains(x, y) && !side.contains(x, y)
+                && y > 34 && ui_geometry::contains(cyber.area, x, y) {
+                if cyber.over_link(x, y) { shape = .Hand; hkey = 5644; }
             } else if reading && !editing && !shards.contains(x, y) && hit_rect(&choice_rects, x, y) != u64::MAX {
                 shape = .Hand;
                 hkey = 5650 + hit_rect(&choice_rects, x, y);
@@ -1384,6 +1393,18 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 app.dirty = true;
             }
             continue;
+        }
+        if shards.holding() {
+            if e.kind == 0x400 && (e.code & 1) != 0 {
+                if w.coordinates(&mut e) { shards.drag(e.y.i64()); }
+                app.dirty = true;
+                continue;
+            }
+            if e.kind == 0x400 || (e.kind == 0x402 && (e.code & 255) == 1) || e.kind == 0x401 || e.kind == 0x20f {
+                shards.release();
+                app.dirty = true;
+                if e.kind == 0x402 { continue; }
+            }
         }
         if selecting {
             if e.kind == 0x400 || (e.kind == 0x402 && (e.code & 255) == 1) {
@@ -1556,6 +1577,24 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 shards.wheel(if e.y.to_bits() == 1 { -e.x.f64() } else { e.x.f64() });
                 app.dirty = true;
                 continue;
+            }
+            if e.kind == 0x403 && cyber.on && ui_geometry::contains(cyber.area, sx.i64(), sy.i64()) {
+                cyber.wheel(if e.y.to_bits() == 1 { -e.x.f64() } else { e.x.f64() });
+                app.dirty = true;
+                continue;
+            }
+            if e.kind == 0x401 && w.calm && w.coordinates(&mut e) && !shards.contains(e.x.i64(), e.y.i64()) && !side.contains(e.x.i64(), e.y.i64()) {
+                to_borg := ui_geometry::contains(cyber.borg_tab, e.x.i64(), e.y.i64());
+                if to_borg || ui_geometry::contains(cyber.cyber_tab, e.x.i64(), e.y.i64()) {
+                    cyber.show(!to_borg);
+                    app.dirty = true;
+                    continue;
+                }
+                if cyber.on && e.y.i64() > 34 && ui_geometry::contains(cyber.area, e.x.i64(), e.y.i64()) && hit_rect(&choice_rects, e.x.i64(), e.y.i64()) == u64::MAX {
+                    _ := cyber.click(e.x.i64(), e.y.i64());
+                    app.dirty = true;
+                    continue;
+                }
             }
             if e.kind == 0x401 && (e.code & 255) == 1 && w.coordinates(&mut e) {
                 pick := if shards.contains(e.x.i64(), e.y.i64()) { u64::MAX } else { hit_rect(&choice_rects, e.x.i64(), e.y.i64()) };
