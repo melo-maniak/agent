@@ -355,6 +355,29 @@ fn append(rows: &mut []Row, w: &mut ui_window::Window, t: &ui_transcript::Transc
     }
 }
 
+// What an action does, in plain words. Borg writes them as a comment on the first line of his command;
+// without one the kind of command is named. Empty when the title is plain already ("Read file").
+fn plain_words(msg: &ui_transcript::Message) -> string {
+    code := msg.live_code();
+    b := code.bytes().trim();
+    if b.len() > 3 && b[0] == 35 && b[1] == 32 {
+        mut end: u64 = 2;
+        while end < b.len() && b[end] != 10 && b[end] != 13 { end += 1; }
+        if end < b.len() || msg.status == borg_proto::TOOL_STATUS_PENDING || end < 120 { return b[2..end].to_text_lossy(); }
+    }
+    name := msg.tool_name.bytes();
+    if !(name.starts_with(b"Ran") || name.starts_with(b"Running")) { return "".to_string(); }
+    if code.find("git commit").is_some() || code.find("git push").is_some() { return "Saving the new code".to_string(); }
+    if code.find("WriteAllText").is_some() || code.find("Set-Content").is_some() { return "Writing changes into files".to_string(); }
+    if code.find("test").is_some() && code.find("python").is_some() { return "Running a test".to_string(); }
+    if code.find("python").is_some() { return "Running a small program".to_string(); }
+    if code.find("Copy-Item").is_some() || code.find("Move-Item").is_some() { return "Copying files".to_string(); }
+    if code.find("Select-String").is_some() || code.find("git grep").is_some() { return "Searching in the files".to_string(); }
+    if code.find("Get-Content").is_some() { return "Reading files".to_string(); }
+    if code.find("Get-Process").is_some() { return "Checking which programs are running".to_string(); }
+    "Running a command".to_string()
+}
+
 // The code of one action right under its title: orange, numbered, growing while it is written.
 fn append_live_code(rows: &mut []Row, w: &mut ui_window::Window, msg: &ui_transcript::Message, head: u64, total: u64, offset: u64, visible: u64, width: i64, typed: u64?) {
     text := msg.live_code();
@@ -657,8 +680,18 @@ fn append_inner(rows: &mut []Row, w: &mut ui_window::Window, t: &ui_transcript::
                     }
                 }
                 if n_act >= 2 && (grp_collapsed || pos < off || pos >= off + win_vis) { return; }
-                        tname := if msg.tool_name.len() > 0 { msg.tool_name.to_string() } else { msg.detail.to_string() };
-                tsum := msg.tool_summary.to_string();
+                mut tname := if msg.tool_name.len() > 0 { msg.tool_name.to_string() } else { msg.detail.to_string() };
+                mut tsum := msg.tool_summary.to_string();
+                if msg.language == "tool" {
+                    plain := plain_words(msg);
+                    if plain.len() > 0 {
+                        tname = if msg.status == borg_proto::TOOL_STATUS_SUCCEEDED { "Done".to_string() }
+                            else if msg.status == borg_proto::TOOL_STATUS_FAILED { "Failed".to_string() }
+                            else if msg.status == borg_proto::TOOL_STATUS_CANCELLED { "Stopped".to_string() }
+                            else { "Now".to_string() };
+                        tsum = plain;
+                    }
+                }
                 tmeta := msg.tool_meta.to_string();
                 is_th := msg.language == "thinking";
                 is_am := msg.language == "agent_msg";
