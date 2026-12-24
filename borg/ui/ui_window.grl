@@ -43,6 +43,7 @@ extern "C" lib "grail_wl" fn gui_wl_scale(w: u64) -> f32;
 extern "C" lib "grail_wl" fn gui_wl_focused(w: u64) -> i32;
 @if target.os == .windows {
     extern "C" lib "grail_wl" fn gui_wl_alert(w: u64, title: CPtr, body: CPtr, sound: i32);
+    extern "C" lib "user32" fn SetPropA(hwnd: u64, name: CStr, value: u64) -> i32;
 }
 extern "C" lib "grail_wl" fn gui_wl_pointer_x(w: u64) -> f32;
 extern "C" lib "grail_wl" fn gui_wl_pointer_y(w: u64) -> f32;
@@ -711,6 +712,16 @@ impl Window {
             w.logo_image = w.decode(&(fs::read(&fs::join(&borg_paths::dir_of(&process::executable()), b"borg-logo.png").bytes) ?? []u8()), false);
             Some(w)
         }
+    }
+
+    // Free width left of the status row for the sphere app's 4D shape; BorgDock tells that app how high the composer is.
+    pub fn orb_slot(&self, dock_y: i64) -> i64 {
+        mut slot: i64 = 0;
+        @if target.os == .windows {
+            _ := unsafe { SetPropA(gui_wl_surface(self.wl), b"BorgDock\0".cstr(), (self.height - dock_y).max(0).u64()) };
+            slot = 48;
+        }
+        slot
     }
 
     // Square app logo; false when the picture is not installed beside the program.
