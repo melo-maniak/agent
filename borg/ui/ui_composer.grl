@@ -1443,6 +1443,13 @@ impl Composer {
 
     pub fn listing(&self) -> bool { self.slash().len() > 0 }
 
+    // Tab belongs to the box when it can take a command or a suggestion.
+    pub fn takes_tab(&self, app: &ui_sessions::Browser) -> bool {
+        if !app.voice.on || self.runtime.len() > 0 { return false; }
+        if self.slash().len() > 0 { return true; }
+        self.editor.text().len() == 0 && !app.running && app.transcript.suggestion().len() > 0
+    }
+
     pub fn pick(&mut self, app: &mut ui_sessions::Browser, n: u64) {
         list := self.slash();
         if n >= list.len() { return; }

@@ -1779,7 +1779,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 if e.code == 62 && e.repeat == 0 { action = Action::Cell; }
             }
             if action == Action::Idle {
-                action = keys.lookup(e.code, mods, reading);
+                action = keys.lookup(e.code, mods, reading && !(e.code == 43 && !editing && reader.target == 0 && draft < drafts.len() && drafts[draft].takes_tab(app)));
                 if action != Action::Idle && (mods & 0xc0) != 0 {
                     if !w.focused_key(&e, 0) { continue; }
                 }
