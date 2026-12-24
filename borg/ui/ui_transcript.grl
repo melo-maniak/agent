@@ -29,6 +29,7 @@ pub struct PlanStep {
 }
 
 pub struct Message {
+    pub suggest: string = "".to_string(),
     pub block_id: u64,
     pub user: bool,
     pub language: &static str = "",
@@ -729,6 +730,19 @@ fn ask_choices(raw: &str) -> ([]string, u64) {
     (out, questions.len())
 }
 
+// [[SUGGEST: words]] at the end of a reply: what he could say next.
+fn suggestion_in(raw: &str) -> string {
+    mut out := "".to_string();
+    mut rest := raw.to_string();
+    while rest.len() > 0 {
+        Some(at) := rest.find("[[SUGGEST:") else { break; };
+        rest = rest[at + 10..].to_string();
+        Some(end) := rest.find("]]") else { break; };
+        if end < 120 && rest[..end].find("\n").is_none() { out = rest[..end].bytes().trim().to_text_lossy(); }
+    }
+    out
+}
+
 pub fn voice_reply(raw: &str) -> string {
     if raw.find("<say>").is_none() && raw.find("[[").is_none() { return raw.to_string(); }
     mut out := "".to_string();
@@ -956,7 +970,7 @@ fn message<a>(id: u64, block: borg_proto::RenderBlock<a>, streaming: bool) -> Me
     }
     if block.has_markdown() {
         (choices, questions) := ask_choices(block.markdown().text());
-        return Some(Message { block_id: id, user: false, text: voice_reply(block.markdown().text()), streaming, choices, questions, .. });
+        return Some(Message { block_id: id, user: false, text: voice_reply(block.markdown().text()), suggest: suggestion_in(block.markdown().text()), streaming, choices, questions, .. });
     }
     if block.has_system_notice() {
         notice := block.system_notice();
@@ -1348,6 +1362,20 @@ impl Transcript {
             end -= 1;
         }
         end
+    }
+
+    // What Borg proposes to say next, until he says something.
+    pub fn suggestion(&self) -> string {
+        mut i := self.len();
+        mut looked: u64 = 0;
+        while i > 0 && looked < 80 {
+            i -= 1;
+            looked += 1;
+            m := self.view(i);
+            if m.user { break; }
+            if m.suggest.len() > 0 { return m.suggest.to_string(); }
+        }
+        "".to_string()
     }
 
     // How many bytes of this action's code are on screen; None when all of it is.

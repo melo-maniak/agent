@@ -2301,7 +2301,8 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     }
                     hid := drafts[draft].hit_hint(cx, cy);
                     if hid != ui_composer::HINT_NONE {
-                        if hid == ui_composer::HINT_ACTIONS { search.palette(reading, reader.target != 0, app.online, keys); }
+                        if hid >= ui_composer::HINT_SLASH { drafts[draft].pick(app, (hid - ui_composer::HINT_SLASH).u64()); }
+                        else if hid == ui_composer::HINT_ACTIONS { search.palette(reading, reader.target != 0, app.online, keys); }
                         else if hid == ui_composer::HINT_STOP { app.stop(app.active); app.toast("Stopping turn…"); }
                         else if hid == ui_composer::HINT_STOP_CELL { app.stop_cell(app.active, app.transcript.running_cell()); }
                         else if hid == ui_composer::HINT_EDIT_CELL { editing = cell.edit(app, 0); }

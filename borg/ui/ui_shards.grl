@@ -84,6 +84,11 @@ pub fn tool(id: &str) {
     start([fs::join(&root(), b".venv/Scripts/pythonw.exe").bytes, fs::join(&root(), b"borg_tool.py").bytes, id.bytes().to_vec()]);
 }
 
+// A command typed with a slash: the sphere app carries it out (ask_text in borg_ui.py).
+pub fn command(text: &str) {
+    start([fs::join(&root(), b".venv/Scripts/pythonw.exe").bytes, fs::join(&root(), b"borg_tool.py").bytes, b"slash".to_vec(), text.bytes().to_vec()]);
+}
+
 // The window size he used last: 1 small and on top, 2 normal, 3 full screen.
 pub fn saved_size() -> u64 {
     raw := fs::read(&fs::join(&root(), b"context/win_size.txt").bytes) ?? return 2;

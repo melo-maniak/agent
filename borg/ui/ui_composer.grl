@@ -34,6 +34,27 @@ pub const HINT_VOICE: u8 = 43;
 pub const HINT_TYPING: u8 = 44;
 pub const HINT_TALK: u8 = 45;
 pub const HINT_SHARDS: u8 = 46;
+pub const HINT_SLASH: u8 = 100;
+
+// The commands of the old app: name, what it does, and what to write behind it.
+struct Command { name: string, about: string, more: string }
+
+fn commands() -> []Command {
+    [
+        Command { name: "stop".to_string(), about: "Stop what Borg is doing".to_string(), more: "".to_string() },
+        Command { name: "again".to_string(), about: "Say the last answer again".to_string(), more: "".to_string() },
+        Command { name: "retry".to_string(), about: "Another answer to the same question".to_string(), more: "".to_string() },
+        Command { name: "clear".to_string(), about: "Start a fresh chat".to_string(), more: "".to_string() },
+        Command { name: "deep".to_string(), about: "Critical thinking, deep check".to_string(), more: "topic".to_string() },
+        Command { name: "r".to_string(), about: "Research, find the best".to_string(), more: "what".to_string() },
+        Command { name: "type".to_string(), about: "Microphone off, only typing".to_string(), more: "".to_string() },
+        Command { name: "voice".to_string(), about: "Microphone back on".to_string(), more: "".to_string() },
+        Command { name: "mute".to_string(), about: "Borg's voice off".to_string(), more: "".to_string() },
+        Command { name: "unmute".to_string(), about: "Borg's voice on".to_string(), more: "".to_string() },
+        Command { name: "open".to_string(), about: "Start a program".to_string(), more: "program".to_string() },
+        Command { name: "quit".to_string(), about: "Close Borg completely".to_string(), more: "".to_string() }
+    ]
+}
 
 pub fn short_cwd(cwd: &str) -> string {
     home := host::env("HOME");
@@ -740,6 +761,8 @@ pub struct Composer {
     // Small picture of the attachment, made once per attachment.
     thumb: ui_window::Image = ui_window::Image::missing(),
     thumb_key: u64 = 0,
+    // The marked line in the list of commands.
+    slash_at: u64 = 0,
     rejected: bool = false,
     lines: []ui_type::Line,
     layout_scale: f64 = 0.0,
@@ -1190,7 +1213,16 @@ impl Composer {
             ph := if code { "Enter code…" }
                 else if app.running { if app.cfg.steer_active { "Steer this run…" } else { "Queue next message…" } }
                 else { "Ask Borg anything…" };
-            w.label(tx, self.top + 16, tw_max, ph, 0x9b9095, 15.0, 400.0);
+            next := if code || app.running || !w.calm { "".to_string() } else { app.transcript.suggestion() };
+            if next.len() > 0 {
+                line := ui_window::ellipsis(w, &next, (tw_max - 60).max(60), 15.0, 400.0);
+                lw := w.label_width(&line, 15.0, 400.0) ?? 100;
+                w.label(tx, self.top + 16, lw + 4, &line, 0x9b9095, 15.0, 400.0);
+                w.card(rect(tx + lw + 12, self.top + 2, 34, 18), 5.0, 3.0, 1.0, 0xffffff, 0.05, 0xffffff, 0.05, 0xffffff, 0.22);
+                w.label(tx + lw + 19, self.top + 15, 26, "Tab", 0xb9b2b6, 11.0, 550.0);
+            } else {
+                w.label(tx, self.top + 16, tw_max, ph, 0x9b9095, 15.0, 400.0);
+            }
         }
         for i in self.editor.first..(self.editor.first + count).min(self.lines.len()) {
             l := &self.lines[i];
@@ -1241,6 +1273,27 @@ impl Composer {
             w.pill(att_r, 0xffffff, if h_att { 0.13 } else { 0.045 }, 0xffffff, if h_att { 0.08 } else { 0.025 }, 0xffffff, if h_att { 0.26 } else { 0.10 });
             w.paperclip_icon(att_r.x.f64() + 15.0, att_r.y.f64() + 15.0, 7.6, if h_att { 0xfaf4f1 } else { 0xbdb1b6 }, if h_att { 0.96 } else { 0.82 });
             w.describe(.Button, "Attach image", "", false, att_r.x, att_r.y, att_r.w, att_r.h);
+        }
+
+        // The list of commands, above the box.
+        list := if app.voice.on && w.calm { self.slash() } else { []Command() };
+        if list.len() > 0 {
+            tall := list.len().i64() * 25 + 12;
+            wide := width.min(430);
+            box := rect(x - 6, self.top - 20 - tall, wide, tall);
+            w.card(box, 12.0, 3.0, 1.0, 0x10141c, 0.97, 0x10141c, 0.97, 0xff9f43, 0.45);
+            at := self.slash_at.min(list.len() - 1);
+            for i in list.len() {
+                r := rect(box.x + 5, box.y + 6 + i.i64() * 25, wide - 10, 24);
+                hot := px > 0.0 && py > 0.0 && ui_geometry::contains(r, px.i64(), py.i64());
+                if i == at || hot { w.card(r, 6.0, 3.0, 0.0, 0xff9f43, 0.24, 0xff9f43, 0.24, 0, 0.0); }
+                name := if list[i].more.len() > 0 { f"/{list[i].name} {list[i].more}" } else { f"/{list[i].name}" };
+                w.label(r.x + 9, r.y + 17, 120, &name, 0xffb066, 13.0, 620.0);
+                w.label(r.x + 128, r.y + 17, wide - 146, &list[i].about, 0xd6d0d3, 13.0, 430.0);
+                w.describe(.Button, &f"{name}: {list[i].about}", "", i == at, r.x, r.y, r.w, r.h);
+                self.hits.hint_rects.push(r);
+                self.hits.hint_ids.push(HINT_SLASH + i.u8());
+            }
         }
 
         // Right-side Paper Airplane send/steer/queue button, or Stop when running with empty input
@@ -1357,12 +1410,50 @@ impl Composer {
             self.rejected = false;
             return;
         }
+        if trimmed.len() > 1 && trimmed[0] == 47 && app.voice.on && self.image.bytes.len() == 0 {
+            mut end: u64 = 1;
+            while end < trimmed.len() && trimmed[end] != 32 { end += 1; }
+            mut known := false;
+            for c in commands() { if c.name.bytes()[..] == trimmed[1..end] { known = true; } }
+            whole := trimmed.to_text_lossy();
+            if known {
+                ui_shards::command(&whole);
+                self.editor.clear();
+                self.rejected = false;
+                return;
+            }
+        }
         self.sent = app.send(self.id, &self.editor.text().to_text_lossy(), &self.image);
         if self.sent {
             self.last_send_ms = net_tunnel::now_ms();
             self.outgoing = self.editor.text().to_vec();
             self.editor.clear();
         }
+    }
+
+    // Commands that fit what he typed so far; empty when it is not a command or already has words behind it.
+    fn slash(&self) -> []Command {
+        mut out := []Command();
+        b := self.editor.text();
+        if self.runtime.len() > 0 || b.len() == 0 || b[0] != 47 || b.len() > 8 { return out; }
+        for c in b { if c == 32 || c == 10 { return out; } }
+        for c in commands() { if c.name.bytes().starts_with(b[1..]) { out.push(c); } }
+        out
+    }
+
+    pub fn pick(&mut self, app: &mut ui_sessions::Browser, n: u64) {
+        list := self.slash();
+        if n >= list.len() { return; }
+        name := list[n].name.to_string();
+        wants := list[n].more.len() > 0;
+        self.slash_at = 0;
+        self.editor.clear();
+        if wants { self.rejected = !self.editor.insert(f"/{name} ".bytes()); }
+        else {
+            ui_shards::command(&f"/{name}");
+            app.toast(&f"/{name}");
+        }
+        app.dirty = true;
     }
 
     pub fn multiline(&self) -> bool { self.lines.len() > 1 || self.composing() }
@@ -1373,6 +1464,18 @@ impl Composer {
         alt := (mods & 0x300) != 0;
         shift := (mods & 3) != 0;
         word_mod := ctrl || alt;
+        if app.voice.on && !ctrl && !alt && !shift && self.runtime.len() == 0 {
+            list := self.slash();
+            if list.len() > 0 {
+                now := self.slash_at.min(list.len() - 1);
+                if code == 81 { self.slash_at = (now + 1) % list.len(); return; }
+                if code == 82 { self.slash_at = if now == 0 { list.len() - 1 } else { now - 1 }; return; }
+                if code == 43 || code == 40 { self.pick(app, now); return; }
+            } else if code == 43 && self.editor.text().len() == 0 && !app.running {
+                next := app.transcript.suggestion();
+                if next.len() > 0 { self.rejected = !self.editor.insert(next.bytes()); return; }
+            }
+        }
         if code == 40 && !ctrl && (self.runtime.len() > 0 || shift) {
             self.rejected = !self.editor.insert("\n");
             return;
