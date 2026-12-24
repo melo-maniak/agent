@@ -15,6 +15,7 @@ use ui_window;
 
 pub const TALK_LISTENING: u8 = 1;
 pub const TALK_SPEAKING: u8 = 2;
+pub const TALK_THINKING: u8 = 3;
 
 // What the sphere app knows and the window does not: context/ui_state.json.
 pub struct Voice {
@@ -58,7 +59,7 @@ impl Voice {
         self.typing = flag(&doc, "typing");
         self.code = flag(&doc, "code");
         talk := member(&doc, "talk");
-        self.talk = if talk == "listening" { TALK_LISTENING } else if talk == "speaking" { TALK_SPEAKING } else { 0.u8() };
+        self.talk = if talk == "listening" { TALK_LISTENING } else if talk == "speaking" { TALK_SPEAKING } else if talk == "thinking" { TALK_THINKING } else { 0.u8() };
         self.usage = member(&doc, "usage");
         self.raw = raw;
         true

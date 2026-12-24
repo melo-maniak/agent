@@ -44,7 +44,8 @@ pub fn color(step: u64) -> u32 {
 pub fn step(app: &ui_sessions::Browser) -> u64 {
     if app.voice.talk == ui_shards::TALK_LISTENING { return LISTEN; }
     if app.voice.talk == ui_shards::TALK_SPEAKING { return SPEAK; }
-    if !app.running { return READY; }
+    // His words are being recognised or sent: borgd does not run yet.
+    if !app.running { return if app.voice.talk == ui_shards::TALK_THINKING { THINK } else { READY }; }
     mut i := app.transcript.len();
     while i > 0 {
         i -= 1;
