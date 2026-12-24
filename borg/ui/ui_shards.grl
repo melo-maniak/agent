@@ -27,6 +27,9 @@ pub struct Voice {
     pub usage: string = "".to_string(),
     // Claude login in use and its limits: "Cyberchrome 1 · 5-hour 97% · week 57%".
     pub acct: string = "".to_string(),
+    // How fast Borg talks, -3 to 3, and whether steps.json is from the job at hand.
+    pub speed: i64 = 0,
+    pub steps: bool = false,
     // What he just said, before borgd has it.
     pub said: string = "".to_string(),
     pub sid: string = "".to_string(),
@@ -66,6 +69,11 @@ impl Voice {
         self.talk = if talk == "listening" { TALK_LISTENING } else if talk == "speaking" { TALK_SPEAKING } else if talk == "thinking" { TALK_THINKING } else { 0.u8() };
         self.usage = member(&doc, "usage");
         self.acct = member(&doc, "acct");
+        pace := member(&doc, "speed");
+        self.speed = 0;
+        for c in pace.bytes() { if c >= 48 && c <= 51 { self.speed = (c - 48).i64(); } }
+        if pace.starts_with("-") { self.speed = 0 - self.speed; }
+        self.steps = flag(&doc, "steps");
         self.raw = raw;
         true
     }
@@ -189,6 +197,112 @@ struct Folder { dir: string, label: string, col: u32, open: bool, all: bool, sub
 
 // `mins`: minutes since 1970 on his clock. `id` is set for chats this window can open directly.
 struct Chat { mins: i64, title: string, count: u64, proj: string, summary: string, id: []u8 }
+
+// The steps of the job at the left of the chat, as in the old app: grey to do, orange done, struck through failed.
+// A click on one shows what it is about, the little arrow on top folds the list away.
+pub struct Side {
+    pub push: i64 = 0,
+    steps: []Step = [],
+    sel: u64 = u64::MAX,
+    hid: bool = false,
+    wide: Fold = Fold { .. },
+    read_ns: u64 = 0,
+    rows: []ui_geometry::Rect = [],
+    box: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 }
+}
+
+const SIDE_TOP: i64 = 22;
+
+pub fn side() -> Side {
+    raw := fs::read(&fs::join(&root(), b"context/steps_hidden.txt").bytes) ?? []u8();
+    Side { hid: raw.len() > 0 && raw[0] == 49, .. }
+}
+
+impl Side {
+    pub fn glide(&mut self, w: &ui_window::Window, on: bool) {
+        t := ui_window::ticks();
+        if t.saturating_sub(self.read_ns) > 500_000_000 {
+            self.read_ns = t;
+            self.steps = read_steps();
+            if self.sel != u64::MAX && self.sel >= self.steps.len() { self.sel = u64::MAX; }
+        }
+        small := w.width < 880;
+        want: i64 = if !on || self.steps.len() == 0 { 0 } else if self.hid { 18 }
+            else if self.sel != u64::MAX { if small { 150 } else { 220 } } else if small { 34 } else { 76 };
+        self.wide.aim(want, t);
+        now := self.wide.now(t).round().i64();
+        self.push = if now < 2 { 0 } else { now + 10 };
+        self.box.w = now;
+    }
+
+    pub fn contains(&self, x: i64, y: i64) -> bool { self.box.w > 8 && ui_geometry::contains(self.box, x, y) }
+
+    pub fn click(&mut self, x: i64, y: i64) {
+        if y < self.box.y + SIDE_TOP {
+            self.hid = !self.hid;
+            self.sel = u64::MAX;
+            match fs::write(&fs::join(&root(), b"context/steps_hidden.txt").bytes, if self.hid { b"1" } else { b"0" }) { Ok(_) => {}, Err(_) => {} }
+            return;
+        }
+        if self.sel != u64::MAX { self.sel = u64::MAX; return; }
+        for i in self.rows.len() { if ui_geometry::contains(self.rows[i], x, y) { self.sel = i; } }
+    }
+
+    fn wrapped(w: &ui_window::Window, text: &str, width: i64) -> []string {
+        style := ui_type::Style { px: 12.0 * w.scale, weight: 450.0, tabular: false };
+        b := text.bytes();
+        mut out := []string();
+        if b.len() == 0 { return out; }
+        segs := w.layout(false, b, style, width.f64() * w.scale);
+        for s in &segs { if out.len() < 8 { out.push(b[s.start..s.end].to_text_lossy()); } }
+        out
+    }
+
+    pub fn paint(&mut self, w: &mut ui_window::Window, floor: i64) {
+        width := self.box.w;
+        self.rows = [];
+        if width < 8 || self.steps.len() == 0 { return; }
+        x: i64 = 14;
+        y0: i64 = 44;
+        room := (width - 24).max(1);
+        open := self.sel != u64::MAX && !self.hid;
+        still := !self.wide.moving(ui_window::ticks());
+        mut lines := []string();
+        mut bold: u64 = 0;
+        if open && still {
+            lines = Side::wrapped(w, &self.steps[self.sel].title, room);
+            bold = lines.len();
+            for l in Side::wrapped(w, &self.steps[self.sel].detail, room) { lines.push(l); }
+        }
+        count := if self.hid { 0.u64() } else if open { 1.u64() } else { self.steps.len().min(((floor - y0 - SIDE_TOP - 8) / 28).max(1).u64()) };
+        h := SIDE_TOP + count.i64() * 28 + lines.len().i64() * 17 + (if count > 0 { 6.i64() } else { 0.i64() });
+        self.box = rect(x, y0, width, h);
+        w.card(self.box, 10.0, 3.0, 1.0, 0x101218, 0.55, 0x101218, 0.55, 0xffffff, 0.07);
+        w.label(x + width - 13, y0 + 16, 12, if self.hid { "›" } else { "‹" }, 0x9aa0ac, 14.0, 700.0);
+        w.describe(.Button, if self.hid { "Show the steps" } else { "Hide the steps" }, "", false, x, y0, width, SIDE_TOP);
+        (px, py) := w.pointer_pos();
+        mut y := y0 + SIDE_TOP;
+        for n in count {
+            i := if open { self.sel } else { n };
+            st := self.steps[i].status;
+            r := rect(x + 3, y, width - 6, 26);
+            self.rows.push(r);
+            if px > 0.0 && ui_geometry::contains(r, px.i64(), py.i64()) { w.card(r, 7.0, 3.0, 0.0, ORANGE, 0.10, ORANGE, 0.10, 0, 0.0); }
+            name := if width < 70 { f"{i + 1}" } else { f"Step {i + 1}" };
+            w.label(x + 11, y + 18, (width - 12).max(1), &name, if st == ui_transcript::PLAN_PENDING { 0x8d939f } else { ORANGE }, 13.5, 700.0);
+            if st == ui_transcript::PLAN_BLOCKED {
+                nw := (w.label_width(&name, 13.5, 700.0) ?? 40).min(width - 14);
+                w.fill_alpha(rect(x + 11, y + 13, nw, 1), ORANGE, 0.95);
+            }
+            w.describe(.Button, &f"Step {i + 1}: {self.steps[i].title}", "", false, r.x, r.y, r.w, r.h);
+            y += 28;
+        }
+        for k in lines.len() {
+            w.label(x + 11, y + 12, room + 8, &lines[k], if k < bold { 0xe6e9ef } else { 0xb9bfca }, 12.0, if k < bold { 600.0 } else { 450.0 });
+            y += 17;
+        }
+    }
+}
 
 pub struct Pane {
     pub shown: bool = false,

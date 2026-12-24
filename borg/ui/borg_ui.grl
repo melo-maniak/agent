@@ -664,6 +664,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
     mut goal_pop := ui_goal::new();
     mut plan_pop := ui_plan::new();
     mut shards := ui_shards::new();
+    mut side := ui_shards::side();
     mut choice_rects := []ui_geometry::Rect();
     mut bg_pop := ui_bg::new();
     mut settings := ui_settings::new();
@@ -915,7 +916,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     }
                     choice_rects = [];
                     if Some(ai) := asking {
-                        mut cx: i64 = 32 + shards.push;
+                        mut cx: i64 = 32 + reader.push;
                         for ci in app.transcript.view(ai).choices.len() {
                             full := app.transcript.view(ai).choices[ci].to_string();
                             cut := match full.find(": ") { Some(n) => n + 2, None => 0 };
@@ -934,8 +935,9 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     shards.know(app);
                     beside := w.calm && !editing && reader.focused_tool == 0 && !app.focused_subagent;
                     shards.glide(w, beside);
-                    reader.push = shards.push;
-                    reader.give = shards.give;
+                    side.glide(w, beside && app.voice.steps && !shards.shown);
+                    reader.push = shards.push.max(side.push);
+                    reader.give = shards.give.max(side.push);
                     w.veil = shards.veil;
                     w.set_text_alpha(1.0);
                     if app.transcript.type_on(ui_window::ticks()) { reader.typing_moved = true; }
@@ -1142,6 +1144,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                         w.label(sb.x + 17, sb.y + 23, sb.w - 20, "Shards", if hov_sh || shards.shown { 0xffffff } else { 0xffc48a }, 13.0, 580.0);
                         w.describe(.Button, "Shards: folders and past chats", "", false, sb.x, sb.y, sb.w, sb.h);
                     }
+                    if draft < drafts.len() && w.calm { side.paint(w, drafts[draft].hits.popover_y - 12); }
                     if draft < drafts.len() { shards.paint(w, app.utc_offset_s, drafts[draft].hits.popover_y - 12); }
                 }
                 // Floating Liquid Glass Settings modal (Ctrl+, or Settings cog)
@@ -1262,6 +1265,9 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
             } else if reading && !editing && reader.ask_rect.w > 0 && ui_geometry::contains(reader.ask_rect, x, y) && !shards.contains(x, y) {
                 shape = .Hand;
                 hkey = 5641;
+            } else if reading && !editing && side.contains(x, y) && !shards.contains(x, y) {
+                shape = .Hand;
+                hkey = 5642;
             } else if reading && w.calm && ui_geometry::contains(small_rect(w.width), x, y) {
                 shape = .Hand;
                 hkey = 5640;
@@ -1563,6 +1569,11 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                             if one { drafts[draft].submit_now(app); } else { drafts[draft].insert_text("; "); }
                         }
                     }
+                    app.dirty = true;
+                    continue;
+                }
+                if w.calm && side.contains(e.x.i64(), e.y.i64()) && !shards.contains(e.x.i64(), e.y.i64()) {
+                    side.click(e.x.i64(), e.y.i64());
                     app.dirty = true;
                     continue;
                 }
@@ -2100,6 +2111,13 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                                 consent = ui_review::approval(&app.approvals[ai]);
                             }
                         }
+                        app.dirty = true;
+                        continue;
+                    }
+                    slow := h.slower.w > 0 && ui_geometry::contains(h.slower, cx, cy);
+                    if slow || (h.faster.w > 0 && ui_geometry::contains(h.faster, cx, cy)) {
+                        app.voice.speed = (if slow { app.voice.speed - 1 } else { app.voice.speed + 1 }).clamp(0 - 3.i64(), 3.i64());
+                        ui_shards::tool(if slow { "slower" } else { "faster" });
                         app.dirty = true;
                         continue;
                     }

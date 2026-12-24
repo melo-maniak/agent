@@ -93,6 +93,8 @@ pub struct StripHits {
     pub allow_once: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 },
     pub allow_session: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 },
     pub review_btn: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 },
+    pub slower: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 },
+    pub faster: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 },
     pub popover_y: i64 = 0,
     pub hint_rects: []ui_geometry::Rect = [],
     pub hint_ids: []u8 = []
@@ -104,6 +106,23 @@ fn draw_status_strip(w: &mut ui_window::Window, app: &ui_sessions::Browser, dock
     end_x := dock_r.x + dock_r.w - 12;
     (px, py) := w.pointer_pos();
     has_ptr := px > 0.0 && py > 0.0;
+
+    // While Borg talks: arrows beside the shape, slower and faster; one more for every step away from normal.
+    if w.calm && app.voice.talk == ui_shards::TALK_SPEAKING {
+        my := dock_r.y - 17;
+        hits.slower = rect(0, my - 13, 19, 26);
+        hits.faster = rect(51, my - 13, 19, 26);
+        for side in 2 {
+            r := if side == 0 { hits.slower } else { hits.faster };
+            more := if side == 0 { (0 - app.voice.speed).max(0) } else { app.voice.speed.max(0) };
+            hot := has_ptr && ui_geometry::contains(r, px.i64(), py.i64());
+            for k in more + 1 {
+                ax := if side == 0 { 12 - k * 4 } else { 52 + k * 4 };
+                w.label(ax, my + 5, 10, if side == 0 { "‹" } else { "›" }, if hot || k == 0 { 0xffffff } else { 0xff9f43 }, 16.0, 700.0);
+            }
+            w.describe(.Button, if side == 0 { "Talk slower" } else { "Talk faster" }, "", false, r.x, r.y, r.w, r.h);
+        }
+    }
 
     // 1. Clickable Running / Compacting / Approval / Offline / Idle state (click running to Stop!)
     has_app := app.first_approval(&app.active).is_some();
@@ -1485,6 +1504,8 @@ impl Composer {
         (h.dictation.w > 0 && ui_geometry::contains(h.dictation, x, y)) ||
         (h.runtime.w > 0 && ui_geometry::contains(h.runtime, x, y)) ||
         (h.image_remove.w > 0 && ui_geometry::contains(h.image_remove, x, y)) ||
+        (h.slower.w > 0 && ui_geometry::contains(h.slower, x, y)) ||
+        (h.faster.w > 0 && ui_geometry::contains(h.faster, x, y)) ||
         (h.error.w > 0 && ui_geometry::contains(h.error, x, y)) ||
         (h.deny.w > 0 && ui_geometry::contains(h.deny, x, y)) ||
         (h.allow_once.w > 0 && ui_geometry::contains(h.allow_once, x, y)) ||
@@ -1514,6 +1535,8 @@ impl Composer {
         if h.dictation.w > 0 && ui_geometry::contains(h.dictation, x, y) { return 16; }
         if h.runtime.w > 0 && ui_geometry::contains(h.runtime, x, y) { return 9; }
         if h.image_remove.w > 0 && ui_geometry::contains(h.image_remove, x, y) { return 10; }
+        if h.slower.w > 0 && ui_geometry::contains(h.slower, x, y) { return 61; }
+        if h.faster.w > 0 && ui_geometry::contains(h.faster, x, y) { return 62; }
         if h.error.w > 0 && ui_geometry::contains(h.error, x, y) { return 11; }
         if h.deny.w > 0 && ui_geometry::contains(h.deny, x, y) { return 12; }
         if h.allow_once.w > 0 && ui_geometry::contains(h.allow_once, x, y) { return 13; }
