@@ -126,13 +126,13 @@ pub struct SettingsState {
 @if target.os == .windows {
     $c struct FileTime { low: u32, high: u32 }
     extern "C" lib "kernel32" fn GetSystemTimeAsFileTime(out: &mut FileTime);
-    extern "C" lib "kernel32" fn FileTimeToLocalFileTime(utc: &FileTime, out: &mut FileTime) -> i32;
+    extern "C" lib "kernel32" fn FileTimeToLocalFileTime(utc: &mut FileTime, out: &mut FileTime) -> i32;
     fn local_offset_s(fallback: i64) -> i64 {
         mut utc := FileTime { low: 0, high: 0 };
         mut here := FileTime { low: 0, high: 0 };
         unsafe {
             GetSystemTimeAsFileTime(&mut utc);
-            if FileTimeToLocalFileTime(&utc, &mut here) == 0 { return fallback; }
+            if FileTimeToLocalFileTime(&mut utc, &mut here) == 0 { return fallback; }
         }
         a := utc.high.i64() * 4294967296 + utc.low.i64();
         b := here.high.i64() * 4294967296 + here.low.i64();
