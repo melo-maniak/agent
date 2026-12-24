@@ -1079,12 +1079,16 @@ fn cached(id: u64, bytes: &[u8]) -> Message? {
     message(id, borg_proto::RenderBlock { s: m.root() }, false)
 }
 
+struct Typed { block: u64, shown: f64, ns: u64 }
+
 pub struct Transcript {
     // In reading order: his message, then the actions, then Borg's words (user 12-24).
     rows: []Message,
     pub revision: u64 = 0,
     // Show the code of every action under it (the </> button).
     pub show_code: bool = false,
+    // Code that is still being typed out on screen: it arrives in lumps, he sees it letter by letter.
+    typed: []Typed = [],
     through: u64 = 0,
     running: u64 = 0
 }
@@ -1344,6 +1348,50 @@ impl Transcript {
             end -= 1;
         }
         end
+    }
+
+    // How many bytes of this action's code are on screen; None when all of it is.
+    pub fn typed_to(&self, block: u64) -> u64? {
+        for x in &self.typed { if x.block == block { return Some(x.shown.round().i64().max(0).u64()); } }
+        None
+    }
+
+    // One frame of typing. True when the picture changed.
+    pub fn type_on(&mut self, now_ns: u64) -> bool {
+        if !self.show_code {
+            self.typed = [];
+            return false;
+        }
+        mut next := []Typed();
+        mut moved := false;
+        mut i := self.len();
+        mut looked: u64 = 0;
+        while i > 0 && looked < 60 {
+            i -= 1;
+            looked += 1;
+            m := self.view(i);
+            if m.language != "tool" && m.language != "diff" { continue; }
+            writing := m.status == borg_proto::TOOL_STATUS_PENDING;
+            mut shown := 0.0;
+            mut since := now_ns;
+            mut known := false;
+            for x in &self.typed {
+                if x.block == m.block_id { shown = x.shown; since = x.ns; known = true; }
+            }
+            if !known && !writing { continue; }
+            total := m.live_code().len().f64();
+            dt := (now_ns.saturating_sub(since).f64() / 1000000000.0).min(0.1);
+            // Steady when little is waiting, faster when a lot is, so it never falls behind.
+            to := (shown + dt * (90.0f64).max((total - shown) * 3.0)).min(total);
+            if to.round() != shown.round() { moved = true; }
+            if !writing && to >= total {
+                moved = true;
+                continue;
+            }
+            next.push(Typed { block: m.block_id, shown: to, ns: now_ns });
+        }
+        self.typed = next;
+        moved
     }
 
     // One past the block that came last, 0 when empty.

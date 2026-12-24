@@ -927,6 +927,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     reader.give = shards.give;
                     w.veil = shards.veil;
                     w.set_text_alpha(1.0);
+                    if app.transcript.type_on(ui_window::ticks()) { reader.typing_moved = true; }
                     reader.paint(w, app, bottom, chat);
                     w.veil = 1.0;
                     w.set_text_alpha(1.0);

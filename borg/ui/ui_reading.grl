@@ -134,6 +134,7 @@ fn src_to_disp(row: &Row, rel_src: u64) -> u64 {
 }
 
 pub struct Reader {
+    pub typing_moved: bool = false,
     rows: []Row,
     above: []Row,
     fixed: Point,
@@ -352,9 +353,12 @@ fn append(rows: &mut []Row, w: &mut ui_window::Window, t: &ui_transcript::Transc
 }
 
 // The code of one action right under its title: orange, numbered, growing while it is written.
-fn append_live_code(rows: &mut []Row, w: &mut ui_window::Window, msg: &ui_transcript::Message, head: u64, total: u64, offset: u64, visible: u64, width: i64) {
+fn append_live_code(rows: &mut []Row, w: &mut ui_window::Window, msg: &ui_transcript::Message, head: u64, total: u64, offset: u64, visible: u64, width: i64, typed: u64?) {
     text := msg.live_code();
-    b := text.bytes();
+    whole := text.bytes();
+    mut cut := (typed ?? whole.len()).min(whole.len());
+    while cut < whole.len() && cut > 0 && (whole[cut] & 192) == 128 { cut -= 1; }
+    b := whole[..cut];
     mut lines := [][]u8();
     mut at: u64 = 0;
     while at <= b.len() {
@@ -367,7 +371,7 @@ fn append_live_code(rows: &mut []Row, w: &mut ui_window::Window, msg: &ui_transc
         at = stop + 1;
     }
     while lines.len() > 0 && lines[lines.len() - 1].len() == 0 { lines.pop(); }
-    writing := msg.status == borg_proto::TOOL_STATUS_PENDING;
+    writing := msg.status == borg_proto::TOOL_STATUS_PENDING || typed.is_some();
     n := lines.len();
     // Being written: follow the newest lines. Finished: show the start.
     mut i: u64 = 0;
@@ -391,6 +395,11 @@ fn append_live_code(rows: &mut []Row, w: &mut ui_window::Window, msg: &ui_transc
         i += 1;
     }
     while writing && out.len() > CODE_ROWS { out.remove(0); }
+    // The writing cursor.
+    if writing && out.len() > 0 {
+        last := out.len() - 1;
+        out[last].text = f"{out[last].text}▌";
+    }
     if i < n {
         out.push(Row { block: msg.block_id, start: 1, text: f"… {n - i} more lines", heading: false, user: false, code: true, h: 14,
             pi_stream: true, live_code: true, tint: 0x8a909c,
@@ -659,7 +668,7 @@ fn append_inner(rows: &mut []Row, w: &mut ui_window::Window, t: &ui_transcript::
                     tool_expanded: msg.expanded, tool_name: tname, tool_summary: tsum, tool_meta: tmeta, tint: 0x7d7378, ..
                 });
                 if t.show_code && !msg.expanded && !is_th && !is_am && !is_pm {
-                    append_live_code(rows, w, msg, head_blk, n_act, off, win_vis, width);
+                    append_live_code(rows, w, msg, head_blk, n_act, off, win_vis, width, t.typed_to(msg.block_id));
                 }
             } else if n_act >= 2 && (grp_collapsed || pos < off || pos >= off + win_vis) {
                 return;
@@ -3012,6 +3021,7 @@ impl Reader {
                 }
             }
         }
+        if self.typing_moved { self.typing_moved = false; self.width = 0; }
         if self.stream_tools != app.cfg.stream_tool_calls {
             self.stream_tools = app.cfg.stream_tool_calls;
             self.width = 0;
