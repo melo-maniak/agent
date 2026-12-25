@@ -16,6 +16,7 @@ use process;
 // puts words into a running answer.
 // Piece 3, first part: `mind` decides what a press of the Copilot key means and when he has stopped talking (was _down, _up and
 // _level). One event a line in, one decision a line out.
+// Piece 5, first part: `mind` also takes a finished answer apart and files it (was split_suggest, save_tags, log_topic_chat).
 // Written to context/accounts.json: {"acct": line for the window, "switched": name or "", "raw": answer of `borg accounts`}.
 extern "C" lib "kernel32" fn OpenProcess(rights: u32, inherit: i32, id: u32) -> u64;
 extern "C" lib "kernel32" fn WaitForSingleObject(h: u64, ms: u32) -> u32;
@@ -24,6 +25,9 @@ extern "C" lib "kernel32" fn WriteFile(h: u64, data: CPtr, n: u32, done: CMutPtr
 extern "C" lib "kernel32" fn ReadFile(h: u64, data: CMutPtr, n: u32, done: CMutPtr, over: u64) -> i32;
 extern "C" lib "kernel32" fn PeekNamedPipe(h: u64, data: u64, n: u32, got: u64, waiting: CMutPtr, left: u64) -> i32;
 extern "C" lib "kernel32" fn GetStdHandle(which: u32) -> u64;
+extern "C" lib "kernel32" fn CreateFileW(name: CPtr, rights: u32, share: u32, safety: u64, how: u32, flags: u32, like: u64) -> u64;
+extern "C" lib "kernel32" fn MultiByteToWideChar(page: u32, flags: u32, from: CPtr, n: i32, to: CMutPtr, room: i32) -> i32;
+extern "C" lib "kernel32" fn GetLocalTime(out: CMutPtr);
 extern "C" lib "kernel32" fn CloseHandle(h: u64) -> i32;
 extern "C" lib "kernel32" fn GetSystemTimeAsFileTime(out: CMutPtr);
 
@@ -480,9 +484,37 @@ fn newest(sid: &str) -> i64? {
     Some(n)
 }
 
+// Typed questions do not pass the app, so their answers were never noted or filed (found 12-25 17:10). `asked` = the question
+// that waits for its answer; what the app asks itself it files itself. live = false: only find out where we are.
+fn filing(h: &json::Value, asked: string, live: bool, root: &str) -> string {
+    actor := text(h, "actor");
+    if actor == "user" {
+        said := text(h, "content").bytes().trim().to_text_lossy();
+        if said.len() == 0 { return asked; }
+        if said.starts_with("Continue working toward the active session goal") { return "(goal: go on)".to_string(); }
+        for not in ["[Now:", "[peer message", "[Automatic", "[Job done", "[Finish guard", "[Spec gate", "[guide]", "[Model picker", "[Fresh start"] {
+            if said.starts_with(not) { return if said.find("said while you are working").is_some() || not == "[peer message" { asked } else { "".to_string() }; }
+        }
+        return if asked.len() > 0 && asked != "(goal: go on)" { f"{asked}\n{said}" } else { said };
+    }
+    if actor == "assistant" && asked.len() > 0 {
+        words := words_of(h);
+        if words.find("[[SAVE:").is_none() && words.find("[[TOPIC:").is_none() { return asked; }      // not the end yet
+        if live { if Some(a) := parsed(answer(&words).bytes()) {
+            mut saves := []string();
+            if Some(sv) := a.get("saves") { if Some(all) := sv.as_array() { for s in all { if Some(x) := s.as_str() { saves.push(x.to_string()); } } } }
+            topic := topic_name(&text(&a, "topic"));
+            e := f"{{\"mode\": \"borg\", \"name\": \"Borg\", \"user\": \"{escaped(&asked)}\", \"shown\": \"{escaped(&text(&a, "shown"))}\", \"topic\": \"{escaped(&(if topic.len() > 0 { topic } else { "general".to_string() }))}\", \"saves\": {listed(&saves)}, \"root\": \"{escaped(root)}\"}}";
+            if Some(v) := parsed(e.bytes()) { _ := keep(&v); out("{\"k\": \"filed\"}"); }
+        } }
+        return "".to_string();
+    }
+    asked
+}
+
 // The app writes "chat <id>" and "hold 1" / "hold 0" (it is asking itself, or he is talking: read nothing aloud now, catch up
 // later) and reads "busy" and "say" lines. Ends with the app: its side of the line is gone then.
-fn watch() {
+fn watch(root: &str) {
     from := unsafe { GetStdHandle(0xFFFFFFF6) };
     mut heard := []u8();
     mut n := []u8[0; 4];
@@ -493,6 +525,8 @@ fn watch() {
     mut told := false;                   // whether "busy" was said for this chat at all
     mut after: i64 = -1;
     mut typed := false;
+    mut asked := "".to_string();
+    mut known: i64 = 0;                  // up to here it was there before we looked
     mut until: u64 = 0;                  // the last words can come just after the chat rests
     mut next: u64 = 0;
     while true {
@@ -504,19 +538,33 @@ fn watch() {
                 line := heard.trim().to_text_lossy();
                 heard = [];
                 if line == "hold 1" { hold = true; } else if line == "hold 0" { hold = false; }
-                else if line.starts_with("chat ") && line.bytes()[5..].to_text_lossy() != sid { sid = line.bytes()[5..].to_text_lossy(); after = -1; typed = false; until = 0; told = false; next = 0; }
+                else if line.starts_with("chat ") && line.bytes()[5..].to_text_lossy() != sid { sid = line.bytes()[5..].to_text_lossy(); after = -1; typed = false; asked = "".to_string(); until = 0; told = false; next = 0; }
             }
         }
         now := host::now_ms();
         if sid.len() == 0 || now < next { host::sleep_ms(40); continue; }
         next = now + 1000;
-        if after < 0 { after = newest(&sid) ?? -1; if after < 0 { continue; } }
+        if after < 0 {
+            known = newest(&sid) ?? -1;
+            if known < 0 { continue; }
+            after = known;
+            // The app may have restarted in the middle of a job: from his last words on, without saying or filing anything.
+            if Some(doc) := history(&sid, "\"actors\": [\"user\"], \"newest_first\": true, \"limit\": 5") {
+                if Some(hv) := doc.get("hits") { if Some(hits) := hv.as_array() { for h in hits { after = after.min((sequence(h) - 1).max(0)); } } }
+            }
+            until = now + 5000;
+        }
         is := look(&sid, 5000) ?? busy;
         if is != busy || !told { busy = is; told = true; out(&f"{{\"k\": \"busy\", \"on\": {busy}}}"); }
         if hold { continue; }
         if busy { until = now + 5000; }
         if now > until { continue; }
-        if Some(doc) := events(&sid, after) { if Some(hv) := doc.get("hits") { if Some(hits) := hv.as_array() { for h in hits { after = after.max(sequence(h)); typed = voice(h, typed); } } } }
+        if Some(doc) := events(&sid, after) { if Some(hv) := doc.get("hits") { if Some(hits) := hv.as_array() { for h in hits {
+            live := sequence(h) > known;
+            after = after.max(sequence(h));
+            if live || text(h, "actor") == "user" { typed = voice(h, typed); }
+            asked = filing(h, asked, live, root);
+        } } } }
     }
 }
 
@@ -587,6 +635,8 @@ fn ask(sid: &str, id: &str, what: &str) {
 // And about what Borg shows (every fact comes along, so a restart in between forgets nothing):
 //      set (state, want, busy, bg) -> took; voice (state, said, busy) -> to; after (state, want, busy, talking) -> listen
 //      work (state, active, rec, bg, prev) -> to, bg, prev, note; stuck (...) -> stuck; face (state, busy, decoding, bg, fills) -> talk, edge
+// And about a finished answer:
+//      answer (text) -> shown, suggest, saves, topic, says, clear;   file (mode, user, name, shown, topic, saves, root) -> filed
 const HOLD: f64 = 0.6;      // longer than this = he holds the key while he talks
 
 struct Mind {
@@ -668,6 +718,181 @@ impl Mind {
     }
 }
 
+// Takes every [[NAME: value]] out of a text; gives the rest and the values. narrow = no ] inside the value; digits = a number only.
+fn cut(t: &str, open: &[u8], close: &[u8], narrow: bool, digits: bool) -> (string, []string) {
+    b := t.bytes();
+    mut rest := []u8();
+    mut found := []string();
+    mut at: u64 = 0;
+    while true {
+        Some(n) := b[at..].find(open) else { break; };
+        i := at + n;
+        j := i + open.len();
+        mut good := false;
+        if Some(m) := b[j..].find(close) {
+            value := b[j..j + m];
+            good = !(narrow && value.find(b"]").is_some());
+            if digits { v := value.trim(); good = v.len() > 0; for c in v { if c < 48 || c > 57 { good = false; } } }
+            if good {
+                for c in b[at..i] { rest.push(c); }
+                found.push(value.trim().to_text_lossy());
+                at = j + m + close.len();
+            }
+        }
+        if !good { for c in b[at..i + 1] { rest.push(c); } at = i + 1; }
+    }
+    for c in b[at..] { rest.push(c); }
+    (rest.to_text_lossy(), found)
+}
+
+fn without(t: &str, what: &[u8]) -> string {
+    b := t.bytes();
+    mut rest := []u8();
+    mut at: u64 = 0;
+    while true {
+        Some(n) := b[at..].find(what) else { break; };
+        for c in b[at..at + n] { rest.push(c); }
+        at += n + what.len();
+    }
+    for c in b[at..] { rest.push(c); }
+    rest.to_text_lossy()
+}
+
+fn tail(t: &str) -> string { b := t.bytes(); mut n := b.len(); while n > 0 && (b[n - 1] == 32 || (b[n - 1] >= 9 && b[n - 1] <= 13)) { n -= 1; } b[..n].to_text_lossy() }
+
+fn listed(all: &[string]) -> string {
+    mut out := "[".to_string();
+    for i in all.len() { if i > 0 { out.append(", "); } out.append(&f"\"{escaped(&all[i])}\""); }
+    out.append("]");
+    out
+}
+
+fn answer(t: &str) -> string {
+    mut says := []string();
+    mut rest := t.bytes();
+    while true {
+        Some(a) := rest.find(b"<say>") else { break; };
+        Some(n) := rest[a + 5..].find(b"</say>") else { break; };
+        says.push(rest[a + 5..a + 5 + n].to_text_lossy());
+        rest = rest[a + 11 + n..];
+    }
+    (_, saves0) := cut(t, b"[[SAVE:", b"]]", true, false);
+    mut saves := []string();
+    for s in &saves0 { if s.len() > 0 { saves.push(s.to_string()); } }
+    (_, topics) := cut(t, b"[[TOPIC:", b"]]", true, false);
+    topic := if topics.len() > 0 { topics[topics.len() - 1].to_string() } else { "".to_string() };
+    clear := t.find("[[CLEAR]]").is_some();
+    bare := without(&without(&without(t, b"<say>"), b"</say>"), b"[[CLEAR]]");
+    (_, wishes) := cut(&bare, b"[[SUGGEST:", b"]]", false, false);
+    mut wish := "".to_string();
+    for s in &wishes { if s.len() > 0 { wish = s.to_string(); } }
+    (a1, _) := cut(&bare, b"[[ASK]]", b"[[/ASK]]", false, false);
+    a2 := if Some(k) := a1.bytes().find(b"[[ASK]]") { a1.bytes()[..k].to_text_lossy() } else { a1 };      // a card still being written
+    (a3, _) := cut(&a2, b"[[SUGGEST:", b"]]", false, false);
+    (a4, _) := cut(&a3, b"[[TOPIC:", b"]]", true, false);
+    (a5, _) := cut(&a4, b"[[SAVE:", b"]]", true, false);
+    (a6, _) := cut(&a5, b"[[STEP:", b"]]", false, false);
+    (a7, _) := cut(&a6, b"[[DONE:", b"]]", false, true);
+    shown := tail(&a7);
+    // A tag that is only half there: away with it.
+    mut k: u64 = u64::MAX;
+    sb := shown.bytes();
+    for i in sb.len() { if i + 1 < sb.len() && sb[i] == 91 && sb[i + 1] == 91 { k = i; } }
+    mut half := false;
+    if k != u64::MAX && sb[k..].find(b"]]").is_none() {
+        for (tag, n) in [("[[SUGGEST:", 10u64), ("[[TOPIC:", 8), ("[[SAVE:", 7), ("[[ASK]]", 7), ("[[STEP:", 7), ("[[DONE:", 7)] {
+            if tag.bytes().starts_with(sb[k..(k + n).min(sb.len())]) { half = true; }
+        }
+    }
+    clean := if half { sb[..k].to_text_lossy() } else if sb.ends_with(b"[") { sb[..sb.len() - 1].to_text_lossy() } else { sb.to_text_lossy() };
+    f"{{\"shown\": \"{escaped(&tail(&clean))}\", \"suggest\": \"{escaped(&letters(&wish, 90))}\", \"saves\": {listed(&saves)}, \"topic\": \"{escaped(&topic)}\", \"says\": {listed(&says)}, \"clear\": {clear}}}"
+}
+
+// Adds to the end of a text file, with Windows line ends like the rest of these files.
+fn add(path: &[u8], what: &str) -> bool {
+    mut text := []u8();
+    for c in what.bytes() { if c == 10 { text.push(13); } text.push(c); }
+    mut name := []u8[0; path.len() * 2 + 4];
+    mut n := []u8[0; 4];
+    unsafe {
+        _ := MultiByteToWideChar(65001, 0, path.cptr(), path.len().i32(), name.cptr_mut(), path.len().i32() + 1);
+        h := CreateFileW(name.cptr(), 4, 3, 0, 4, 0, 0);
+        if h == u64::MAX { return false; }
+        good := WriteFile(h, text.cptr(), text.len().u32(), n.cptr_mut(), 0) != 0;
+        _ := CloseHandle(h);
+        good
+    }
+}
+
+fn stamp() -> string {
+    mut b := []u8[0; 16];
+    unsafe { GetLocalTime(b.cptr_mut()); }
+    two := |i: u64| { v := b[i].u64() | (b[i + 1].u64() << 8); if v < 10 { f"0{v}" } else { f"{v}" } };
+    f"{b[0].u64() | (b[1].u64() << 8)}-{two(2)}-{two(6)} {two(8)}:{two(10)}"
+}
+
+// Small letters, French ones too (the library's gives up on accents).
+fn small(t: &str) -> string {
+    mut out := []u8();
+    mut before: u8 = 0;
+    for c in t.bytes() {
+        out.push(if c >= 65 && c <= 90 { c + 32 } else if before == 0xC3 && c >= 0x80 && c <= 0x9E && c != 0x97 { c + 32 } else if before == 0xC5 && c == 0x92 { 0x93 } else { c });
+        before = c;
+    }
+    out.to_text_lossy()
+}
+
+// "borg_app", "Borg-App" and "borg  app" are one topic.
+fn topic_name(t: &str) -> string {
+    low := small(t);
+    mut out := []u8();
+    for c in low.bytes() {
+        if c == 95 || c == 45 || c == 32 || (c >= 9 && c <= 13) { if out.len() > 0 && out[out.len() - 1] != 32 { out.push(32); } }
+        else { out.push(c); }
+    }
+    out.trim().to_text_lossy()
+}
+
+// Notes, the transcript, and the chat file of the project it was about.
+fn keep(e: &json::Value) -> string {
+    given := text(e, "root");
+    root := if given.len() > 0 { given.bytes().to_vec() } else { file("context") };
+    now := stamp();
+    mut good := true;
+    if Some(sv) := e.get("saves") { if Some(saves) := sv.as_array() { if saves.len() > 0 {
+        dir := fs::join(&root, b"memory").bytes;
+        fs::create_dir_all(&dir).ignore();
+        mut lines := "".to_string();
+        for s in saves { lines.append(&f"- {now} {s.as_str() ?? ""}\n"); }
+        good = add(&fs::join(&dir, b"log.md").bytes, &lines);
+    } } }
+    user := text(e, "user");
+    shown := text(e, "shown");
+    if text(e, "mode").len() > 0 { good = add(&fs::join(&root, f"{text(e, "mode")}_transcript.md".bytes()).bytes, &f"\n## {now}\n**User:** {user}\n\n**{text(e, "name")}:** {shown}\n") && good; }
+    topic := text(e, "topic");
+    if topic.len() > 0 {
+        projects := fs::join(&root, b"projects").bytes;
+        want := topic_name(&topic);
+        mut folder := "General".to_string();
+        mut raw := fs::read(&fs::join(&projects, b"topics.json").bytes) ?? []u8();
+        if raw.starts_with(b"\xEF\xBB\xBF") { raw = raw[3..].to_vec(); }
+        if Some(doc) := parsed(&raw) { if Some(all) := doc.as_object() { for m in all { if !m.key.starts_with("_") && topic_name(&m.key) == want { if Some(v) := m.value.as_str() { folder = v.to_string(); } } } } }
+        dir := fs::join(&fs::join(&projects, folder.bytes()).bytes, b"chats").bytes;
+        fs::create_dir_all(&dir).ignore();
+        low := small(&topic.bytes().trim().to_text_lossy());
+        mut name := []u8();
+        mut gap := false;
+        for c in low.bytes() {
+            fine := c >= 128 || c == 95 || c == 45 || c == 32 || (c >= 48 && c <= 57) || (c >= 97 && c <= 122);
+            if fine { name.push(c); } else if !gap { name.push(95); }
+            gap = !fine;
+        }
+        short := letters(&name.to_text_lossy(), 40);
+        good = add(&fs::join(&dir, f"{if short.len() > 0 { short } else { "general".to_string() }}.md".bytes()).bytes, &f"\n## {now}\n**User:** {user}\n\n**Borg:** {shown}\n") && good;
+    }
+    f"{{\"filed\": {good}}}"
+}
+
 // The answers about what Borg shows; "" = not a question of this kind.
 fn shows(kind: &str, e: &json::Value) -> string {
     state := text(e, "state");
@@ -730,7 +955,7 @@ fn mind(settings: &[u8]) {
             Some(e) := parsed(&heard) else { heard = []; out("{\"do\": []}"); continue; };
             heard = [];
             kind := text(&e, "e");
-            seen := shows(&kind, &e);
+            seen := if kind == "answer" { answer(&text(&e, "text")) } else if kind == "file" { keep(&e) } else { shows(&kind, &e) };
             if seen.len() > 0 { out(&seen); continue; }
             // He may have changed a setting since the last press.
             if kind != "level" || number(&e, "t0", 0.0) != m.mic { if Some(new) := parsed(&(fs::read(settings) ?? []u8())) { c = new; } }
@@ -755,7 +980,7 @@ fn main() -> u64 {
         follow(&args[2], n);
         return 0;
     }
-    if args.len() == 2 && args[1] == "watch" { watch(); return 0; }
+    if args.len() >= 2 && args[1] == "watch" { watch(if args.len() == 3 { &args[2] } else { "" }); return 0; }
     if args.len() == 3 && args[1] == "spoken" { spoken(&args[2]); return 0; }
     if args.len() == 5 && args[1] == "steer" {
         words := (fs::read(args[4].bytes()) ?? []u8()).to_text_lossy();
