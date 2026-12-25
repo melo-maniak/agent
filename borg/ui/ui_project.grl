@@ -143,7 +143,7 @@ impl Page {
     }
 
     fn head(&self, w: &mut ui_window::Window, r: ui_geometry::Rect, text: &str, edge: f64) {
-        w.card(r, 12.0, 3.0, 1.0, 0xffffff, 0.045, 0xffffff, 0.045, if edge > 0.3 { self.col } else { 0xffffff }, edge);
+        w.card(r, 12.0, 3.0, 1.0, 0x0c1016, 0.34, 0x0c1016, 0.34, if edge > 0.3 { self.col } else { 0xffffff }, edge);
         w.label(r.x + 18, r.y + 25, r.w - 30, text, GOLD, 12.0, 650.0);
     }
 
