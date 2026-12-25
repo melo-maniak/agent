@@ -324,7 +324,7 @@ fn number(v: &json::Value, key: &str) -> i64 {
 
 fn lists(args: [][]u8) {
     mut argv := [][]u8();
-    argv.push(fs::join(&root(), b"app/bin/borg-app.exe").bytes);
+    argv.push(fs::join(&root(), b"app/bin/borg-lists.exe").bytes);
     for a in args { argv.push(a); }
     start(argv);
 }
