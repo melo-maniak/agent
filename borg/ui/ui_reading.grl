@@ -25,6 +25,10 @@ struct Row {
     md_heading: bool = false,
     md_quote: bool = false,
     md_hr: bool = false,
+    // One line of a table: the words per column, the column widths, and 1 = a table row starts, 2 = heading, 4 = the table ends.
+    cells: []string = [],
+    cols: []i64 = [],
+    grid: u8 = 0,
     compact_hdr: bool = false,
     compact_body: bool = false,
     plan_hdr: bool = false,
@@ -1036,6 +1040,128 @@ fn is_md_table_row(line: &[u8]) -> bool {
     pipes >= 2
 }
 
+fn table_line(b: &[u8], at: u64) -> &[u8] {
+    mut stop := at.min(b.len());
+    while stop < b.len() && b[stop] != 10 && b[stop] != 13 { stop += 1; }
+    b[at.min(b.len())..stop]
+}
+
+fn next_line(b: &[u8], at: u64) -> u64 {
+    mut i := at;
+    while i < b.len() && b[i] != 10 { i += 1; }
+    i + 1
+}
+
+fn table_cells(line: &[u8]) -> []string {
+    mut out := []string();
+    mut s: u64 = 0;
+    mut e := line.len();
+    while s < e && line[s] == 32 { s += 1; }
+    while e > s && line[e - 1] == 32 { e -= 1; }
+    if s < e { s += 1; }
+    if e > s { e -= 1; }
+    mut from := s;
+    for i in s..e + 1 {
+        if i < e && !(line[i] == 124 && line[i - 1] != 92) { continue; }
+        (clean, _, _) := format_md_line(line[from..i].trim());
+        out.push(clean.to_text_lossy());
+        from = i + 1;
+    }
+    out
+}
+
+// Without the marks of bold and code, for headings and for words that go over several lines.
+fn unmarked(text: &str) -> string {
+    b := text.bytes();
+    mut out := []u8();
+    mut i: u64 = 0;
+    while i < b.len() {
+        if b[i] == 96 { i += 1; continue; }
+        if b[i] == 42 && i + 1 < b.len() && b[i + 1] == 42 { i += 2; continue; }
+        out.push(b[i]);
+        i += 1;
+    }
+    out.to_text_lossy()
+}
+
+// How wide each column is: what its longest words need, and when that is too much the widest ones share what is left.
+fn table_columns(w: &mut ui_window::Window, b: &[u8], at: u64, width: i64) -> []i64 {
+    mut top := at;
+    while top > 1 {
+        mut p := top - 1;
+        while p > 0 && b[p - 1] != 10 { p -= 1; }
+        if !is_md_table_row(table_line(b, p)) { break; }
+        top = p;
+    }
+    mut need := []i64();
+    mut p := top;
+    mut rows: u64 = 0;
+    while p < b.len() && rows < 80 {
+        line := table_line(b, p);
+        if !is_md_table_row(line) { break; }
+        if !is_md_table_sep(line) {
+            cells := table_cells(line);
+            for c in cells.len() {
+                cw := (w.label_width(&unmarked(&cells[c]), 14.0, if rows == 0 { 650.0 } else { 440.0 }) ?? 60) + 24;
+                if c < need.len() { need[c] = need[c].max(cw); } else if c < 12 { need.push(cw); }
+            }
+        }
+        rows += 1;
+        p = next_line(b, p);
+    }
+    mut sum: i64 = 0;
+    for n in &need { sum += n.*; }
+    if sum <= width || need.len() == 0 { return need; }
+    // Small columns keep their size; the others are cut to the same width.
+    mut cut := width / need.len().i64();
+    for _ in 12 {
+        mut small: i64 = 0;
+        mut big: i64 = 0;
+        for n in &need { if n.* <= cut { small += n.*; } else { big += 1; } }
+        if big == 0 { break; }
+        next := (width - small) / big;
+        if next <= cut { break; }
+        cut = next;
+    }
+    mut out := []i64();
+    for n in &need { out.push((n.*).min(cut).max(44)); }
+    out
+}
+
+fn append_table_row(rows: &mut []Row, w: &mut ui_window::Window, msg: &ui_transcript::Message, b: &[u8], at: u64, width: i64) {
+    cells := table_cells(table_line(b, at));
+    cols := table_columns(w, b, at, width);
+    after := next_line(b, at);
+    head := after < b.len() && is_md_table_sep(table_line(b, after));
+    mut follow := after;
+    if head { follow = next_line(b, after); }
+    last := follow >= b.len() || !is_md_table_row(table_line(b, follow));
+    mut lines := [][]string();
+    for c in cols.len() {
+        text := if c < cells.len() { cells[c].to_string() } else { "".to_string() };
+        spans := wrap_prose_with_code(w, text.bytes(), (cols[c] - 20).max(24), 14.0, if head { 650.0 } else { 420.0 });
+        many := spans.len() > 1;
+        mut k: u64 = 0;
+        for sp in spans {
+            piece := text.bytes()[sp.0..sp.1].trim().to_text_lossy();
+            while lines.len() <= k { lines.push([]string()); }
+            while lines[k].len() < c { lines[k].push("".to_string()); }
+            lines[k].push(if many || head { unmarked(&piece) } else { piece });
+            k += 1;
+        }
+    }
+    if lines.len() == 0 { lines.push([]string()); }
+    n := lines.len();
+    mut k: u64 = 0;
+    for line in lines {
+        mut whole := "".to_string();
+        for c in &line { if c.len() > 0 { if whole.len() > 0 { whole.append("   "); } whole.append(c); } }
+        rows.push(Row { code: false, block: msg.block_id, start: at + 1, text: whole, heading: false, user: msg.user, h: 24, cells: line, cols: cols.to_vec(),
+            grid: (if k == 0 { 1.u8() } else { 0.u8() }) | (if head { 2.u8() } else { 0.u8() }) | (if last && k + 1 == n { 4.u8() } else { 0.u8() }), .. });
+        k += 1;
+    }
+}
+
 fn is_md_table_sep(line: &[u8]) -> bool {
     if !is_md_table_row(line) { return false; }
     mut dashes: u64 = 0;
@@ -1184,6 +1310,8 @@ fn plain(rows: &mut []Row, w: &mut ui_window::Window, msg: &ui_transcript::Messa
             rows.push(Row { code: false, block: msg.block_id, start: at + 1, text: "".to_string(), heading: false, user: msg.user, h: 14, md_hr: true, .. });
         } else if is_md_table_sep(raw_line) {
             // Skip raw |---|---| separator rows cleanly
+        } else if w.calm && is_md_table_row(raw_line) {
+            append_table_row(rows, w, msg, b, at, width);
         } else if is_md_table_row(raw_line) {
             // Convert `| col1 | col2 |` into clean readable cells preserving inline markdown (`code`, **bold**, links)
             mut cells := []u8();
@@ -2663,6 +2791,25 @@ impl Reader {
         }
     }
 
+    fn draw_table_line(w: &mut ui_window::Window, left: i64, y: i64, top: i64, row: &Row, fade: f64) {
+        mut wide: i64 = 0;
+        for c in &row.cols { wide += c.*; }
+        head := (row.grid & 2) != 0;
+        if head { w.fill_alpha(ui_geometry::Rect { x: left, y: top, w: wide, h: row.h }, 0xff9f43, 0.10 * fade); }
+        if (row.grid & 1) != 0 { w.fill_alpha(ui_geometry::Rect { x: left, y: top, w: wide, h: 1 }, 0xffffff, 0.20 * fade); }
+        if (row.grid & 4) != 0 { w.fill_alpha(ui_geometry::Rect { x: left, y: top + row.h - 1, w: wide, h: 1 }, 0xffffff, 0.20 * fade); }
+        mut x := left;
+        w.fill_alpha(ui_geometry::Rect { x, y: top, w: 1, h: row.h }, 0xffffff, 0.14 * fade);
+        for c in row.cols.len() {
+            if c < row.cells.len() && row.cells[c].len() > 0 {
+                if head { w.label(x + 10, y, row.cols[c] - 12, &row.cells[c], 0xffc48a, 14.0, 650.0); }
+                else { Reader::draw_prose_inline(w, x + 10, y, row.cols[c] - 12, &row.cells[c], if row.user { 0xdceeff } else { 0xe8e0df }, false, row.user, false, false, 0, fade); }
+            }
+            x += row.cols[c];
+            w.fill_alpha(ui_geometry::Rect { x: x - 1, y: top, w: 1, h: row.h }, 0xffffff, 0.14 * fade);
+        }
+    }
+
     fn draw_borg_header(w: &mut ui_window::Window, left: i64, y: i64, width: i64, row: &Row, app: &ui_sessions::Browser, fade: f64) {
         bw := w.label_width("borg", 12.5, 620.0) ?? 30;
         w.label(left, y - 1, bw + 4, "borg", 0xff9f43, 12.5, 620.0);
@@ -3339,7 +3486,8 @@ impl Reader {
                     if ar.md_quote {
                         w.fill_alpha(ui_geometry::Rect { x: left + 2, y: ay_top + 2, w: 2, h: ar.h - 4 }, 0xffffff, 0.16 * fade);
                     }
-                    Reader::draw_prose_inline(w, qx, ay, qw, &ar.text, aprose, ar.md_heading, ar.user, ar.code_in, ar.code_out, ar.style_in, fade);
+                    if ar.cells.len() > 0 { Reader::draw_table_line(w, left, ay, ay_top, ar, fade); }
+                    else { Reader::draw_prose_inline(w, qx, ay, qw, &ar.text, aprose, ar.md_heading, ar.user, ar.code_in, ar.code_out, ar.style_in, fade); }
                 }
             }
             w.set_text_alpha(1.0);
@@ -3545,7 +3693,8 @@ impl Reader {
                 if row.md_quote {
                     w.fill_alpha(ui_geometry::Rect { x: left + 2, y: row_top + 2, w: 2, h: row.h - 4 }, 0xffffff, 0.16 * fade);
                 }
-                Reader::draw_prose_inline(w, qx, y, qw, &row.text, prose_col, row.md_heading, row.user, row.code_in, row.code_out, row.style_in, fade);
+                if row.cells.len() > 0 { Reader::draw_table_line(w, left, y, row_top, row, fade); }
+                else { Reader::draw_prose_inline(w, qx, y, qw, &row.text, prose_col, row.md_heading, row.user, row.code_in, row.code_out, row.style_in, fade); }
             }
         }
         w.set_text_alpha(1.0);
