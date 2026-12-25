@@ -1,0 +1,246 @@
+module ui_project;
+use borg_paths;
+use fs;
+use ui_geometry;
+use ui_shards;
+use ui_type;
+use ui_window;
+
+// A project on one page: where he left off, what is good to know, earlier chats, files (his choice, 12-25).
+// The words come from context/projects/<name>/page.md: "date:", "left:", "next:" and "- " lines. Borg keeps it up to date.
+
+const WHITE: u32 = 0xebe7ea;
+const DIM: u32 = 0x9aa0ab;
+const GOLD: u32 = 0xffc48a;
+const LINE: i64 = 23;
+
+pub const DO_CONTINUE: u64 = 1;
+pub const DO_TRACKER: u64 = 2;
+pub const DO_FOLDER: u64 = 3;
+pub const DO_CLOSE: u64 = 4;
+const DO_CHAT: u64 = 100;
+const DO_FILE: u64 = 1000;
+
+pub struct Past { pub title: string, pub when: string, pub summary: string, pub id: []u8 }
+struct Item { name: string, dir: bool }
+struct Hit { r: ui_geometry::Rect, act: u64 }
+
+pub struct Page {
+    pub on: bool = false,
+    pub label: string = "".to_string(),
+    pub area: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 },
+    // A chat this window can open itself.
+    pub open_chat: []u8 = [],
+    dir: []u8 = [],
+    col: u32 = 0xff9f43,
+    date: string = "".to_string(),
+    left: string = "".to_string(),
+    next: string = "".to_string(),
+    know: []string = [],
+    past: []Past = [],
+    items: []Item = [],
+    tracker: bool = false,
+    told: u64 = u64::MAX,
+    down: f64 = 0.0,
+    tall: i64 = 0,
+    hits: []Hit = []
+}
+
+pub fn new() -> Page { Page { .. } }
+
+fn rect(x: i64, y: i64, w: i64, h: i64) -> ui_geometry::Rect { ui_geometry::Rect { x, y, w, h } }
+
+fn wrap(w: &ui_window::Window, text: &str, width: i64, size: f64) -> []string {
+    b := text.bytes();
+    mut out := []string();
+    if b.len() == 0 { return out; }
+    style := ui_type::Style { px: size * w.scale, weight: 450.0, tabular: false };
+    segs := w.layout(false, b, style, width.max(60).f64() * w.scale);
+    for s in &segs { out.push(b[s.start..s.end].to_text_lossy()); }
+    out
+}
+
+impl Page {
+    pub fn open(&mut self, label: &str, dir: []u8, col: u32, past: []Past) {
+        self.on = true;
+        self.label = label.to_string();
+        self.col = col;
+        self.past = past;
+        self.told = u64::MAX;
+        self.down = 0.0;
+        self.date = "".to_string();
+        self.left = "Nothing written down yet.".to_string();
+        self.next = "".to_string();
+        self.know = [];
+        raw := fs::read(&fs::join(&dir, b"page.md").bytes) ?? []u8();
+        mut at: u64 = 0;
+        for i in raw.len() + 1 {
+            if i < raw.len() && raw[i] != 10 { continue; }
+            line := raw[at..i].trim();
+            at = i + 1;
+            if line.starts_with(b"date:") { self.date = line[5..].trim().to_text_lossy(); }
+            else if line.starts_with(b"left:") { self.left = line[5..].trim().to_text_lossy(); }
+            else if line.starts_with(b"next:") { self.next = line[5..].trim().to_text_lossy(); }
+            else if line.starts_with(b"- ") { self.know.push(line[2..].trim().to_text_lossy()); }
+        }
+        self.items = [];
+        self.tracker = false;
+        names := fs::list_dir(&dir) ?? [][]u8();
+        for want in [true, false] {
+            for n in &names {
+                if n.len() == 0 || n[0] == b'.' || n.find(".bak").is_some() || n[..] == b"page.md"[..] { continue; }
+                md := fs::metadata(&fs::join(&dir, n).bytes) ?? continue;
+                if md.is_dir() != want { continue; }
+                if n[..] == b"tracker.html"[..] { self.tracker = true; }
+                self.items.push(Item { name: n.to_text_lossy(), dir: want });
+            }
+        }
+        self.dir = dir;
+    }
+
+    pub fn wheel(&mut self, delta: f64) { self.down = (self.down - delta * 46.0).max(0.0).min((self.tall - self.area.h + 40).max(0).f64()); }
+
+    fn at(&self, x: i64, y: i64) -> u64 {
+        for h in &self.hits { if ui_geometry::contains(h.r, x, y) { return h.act; } }
+        0
+    }
+
+    pub fn over_link(&self, x: i64, y: i64) -> bool { self.at(x, y) != 0 }
+
+    // What the window itself has to do: DO_CONTINUE, DO_CLOSE, or open_chat is filled.
+    pub fn click(&mut self, x: i64, y: i64) -> u64 {
+        act := self.at(x, y);
+        if act == DO_TRACKER { ui_shards::explore(fs::join(&self.dir, b"tracker.html").bytes); }
+        else if act == DO_FOLDER { ui_shards::explore(self.dir.to_vec()); }
+        else if act >= DO_FILE { ui_shards::explore(fs::join(&self.dir, self.items[act - DO_FILE].name.bytes()).bytes); }
+        else if act >= DO_CHAT {
+            i := act - DO_CHAT;
+            if self.past[i].id.len() > 0 { self.open_chat = self.past[i].id.to_vec(); self.on = false; }
+            else { self.told = if self.told == i { u64::MAX } else { i }; }
+        }
+        act
+    }
+
+    pub fn words(&self) -> string { f"Let's continue with {self.label}. Read context/projects/{self.label}/page.md and the end of its notes.md, tell me in two sentences where we were, then carry on." }
+
+    // One clickable place; true while the mouse is on it.
+    fn touch(&mut self, w: &mut ui_window::Window, r: ui_geometry::Rect, act: u64, name: &str) -> bool {
+        if r.y + r.h <= self.area.y || r.y >= self.area.y + self.area.h { return false; }
+        w.describe(.Button, name, "", false, r.x, r.y, r.w, r.h);
+        self.hits.push(Hit { r, act });
+        (px, py) := w.pointer_pos();
+        px > 0.0 && ui_geometry::contains(r, px.i64(), py.i64())
+    }
+
+    fn button(&mut self, w: &mut ui_window::Window, right: i64, y: i64, text: &str, act: u64) -> i64 {
+        tw := w.label_width(text, 13.0, 560.0) ?? 80;
+        r := rect(right - tw - 26, y, tw + 26, 30);
+        hot := self.touch(w, r, act, text);
+        a := if hot { 0.30 } else { 0.13 };
+        w.card(r, 9.0, 3.0, 1.0, 0xff9f43, a, 0xff9f43, a, 0xff9f43, 0.45);
+        w.label(r.x + 13, y + 20, tw + 4, text, if hot { 0xffffff } else { GOLD }, 13.0, 560.0);
+        r.x - 9
+    }
+
+    fn head(&self, w: &mut ui_window::Window, r: ui_geometry::Rect, text: &str, edge: f64) {
+        w.card(r, 12.0, 3.0, 1.0, 0xffffff, 0.045, 0xffffff, 0.045, if edge > 0.3 { self.col } else { 0xffffff }, edge);
+        w.label(r.x + 18, r.y + 25, r.w - 30, text, GOLD, 12.0, 650.0);
+    }
+
+    pub fn paint(&mut self, w: &mut ui_window::Window, left: i64, width: i64, bottom: i64) {
+        self.area = rect(left - 20, 36, width + 40, (bottom - 36).max(1));
+        self.hits = [];
+        w.clip_rows(36, (bottom - 36).max(1));
+        top := 48 - self.down.round().i64();
+        mut right := left + width;
+        right = self.button(w, right, top + 6, "Back to the chat", DO_CLOSE);
+        right = self.button(w, right, top + 6, "Open folder", DO_FOLDER);
+        if self.tracker { right = self.button(w, right, top + 6, "Tracker", DO_TRACKER); }
+        right = self.button(w, right, top + 6, "Continue here", DO_CONTINUE);
+        title := self.label.to_string();
+        line := ui_window::ellipsis(w, &title, (right - left - 10).max(60), 25.0, 650.0);
+        w.label(left, top + 26, (right - left).max(60), &line, WHITE, 25.0, 650.0);
+        if self.date.len() > 0 { w.label(left, top + 47, (right - left).max(60), &f"last worked on: {self.date}", DIM, 12.5, 430.0); }
+        two := width >= 760;
+        side := if two { (width * 38 / 100).min(420) } else { width };
+        main := if two { width - side - 18 } else { width };
+        mut y := top + 64;
+
+        // Where he left off
+        said := wrap(w, &self.left, main - 40, 14.5);
+        then := wrap(w, &(if self.next.len() > 0 { f"Next: {self.next}" } else { "".to_string() }), main - 40, 14.5);
+        h := 46 + (said.len() + then.len()).i64() * LINE + (if then.len() > 0 { 8.i64() } else { 0.i64() });
+        self.head(w, rect(left, y, main, h), "WHERE YOU LEFT OFF", 0.5);
+        mut ty := y + 50;
+        for s in &said { w.label(left + 18, ty, main - 30, s, WHITE, 14.5, 450.0); ty += LINE; }
+        if then.len() > 0 { ty += 8; }
+        for s in &then { w.label(left + 18, ty, main - 30, s, GOLD, 14.5, 520.0); ty += LINE; }
+        files_y := if two { y } else { 0 };
+        y += h + 14;
+
+        // Good to know
+        if self.know.len() > 0 {
+            mut rows := [][]string();
+            mut n: i64 = 0;
+            for k in &self.know { r := wrap(w, k, main - 58, 14.0); n += r.len().i64() * LINE + 4; rows.push(r); }
+            self.head(w, rect(left, y, main, n + 44), "GOOD TO KNOW", 0.10);
+            ty = y + 49;
+            for r in &rows {
+                w.pill(rect(left + 20, ty - 8, 5, 5), 0xff9f43, 0.9, 0xff9f43, 0.9, 0, 0.0);
+                for s in r { w.label(left + 36, ty, main - 48, s, WHITE, 14.0, 440.0); ty += LINE; }
+                ty += 4;
+            }
+            y += n + 58;
+        }
+
+        // Earlier chats; a click tells what it was about
+        if self.past.len() > 0 {
+            shown := self.past.len().min(8);
+            told := if self.told < shown { wrap(w, &self.past[self.told].summary, main - 54, 13.0) } else { []string() };
+            h2 := 44 + shown.i64() * 30 + told.len().i64() * 20 + (if told.len() > 0 { 10.i64() } else { 0.i64() });
+            self.head(w, rect(left, y, main, h2), "EARLIER", 0.10);
+            ty = y + 37;
+            for i in shown {
+                r := rect(left + 10, ty, main - 20, 29);
+                name := self.past[i].title.to_string();
+                when := self.past[i].when.to_string();
+                hot := self.touch(w, r, DO_CHAT + i, &name);
+                if hot { w.card(r, 7.0, 3.0, 0.0, 0xff9f43, 0.13, 0xff9f43, 0.13, 0, 0.0); }
+                ww := w.label_width(&when, 12.0, 430.0) ?? 100;
+                line2 := ui_window::ellipsis(w, &name, main - ww - 60, 14.0, 440.0);
+                w.label(r.x + 9, ty + 20, main - ww - 50, &line2, if hot { 0xffffff } else { WHITE }, 14.0, 440.0);
+                w.label(r.x + r.w - ww - 9, ty + 20, ww + 4, &when, DIM, 12.0, 430.0);
+                ty += 30;
+                if i == self.told { for s in &told { w.label(r.x + 22, ty + 14, main - 50, s, 0xb9b2b8, 13.0, 430.0); ty += 20; } if told.len() > 0 { ty += 10; } }
+            }
+            y += h2 + 14;
+        }
+
+        // Files
+        fx := if two { left + main + 18 } else { left };
+        fy := if two { files_y } else { y };
+        shown := self.items.len().min(40);
+        fh := 50 + shown.i64() * 29;
+        self.head(w, rect(fx, fy, side, fh), "FILES", 0.10);
+        ty = fy + 38;
+        for i in shown {
+            r := rect(fx + 10, ty, side - 20, 28);
+            name := self.items[i].name.to_string();
+            dir := self.items[i].dir;
+            hot := self.touch(w, r, DO_FILE + i, &name);
+            if hot { w.card(r, 7.0, 3.0, 0.0, 0xff9f43, 0.13, 0xff9f43, 0.13, 0, 0.0); }
+            line3 := ui_window::ellipsis(w, &name, side - 95, 13.5, 440.0);
+            w.label(r.x + 9, ty + 19, side - 90, &line3, if hot { 0xffffff } else if dir { GOLD } else { WHITE }, 13.5, 440.0);
+            if dir { w.label(r.x + r.w - 48, ty + 19, 46, "folder", DIM, 12.0, 430.0); }
+            ty += 29;
+        }
+        self.tall = (if two { y.max(fy + fh) } else { fy + fh }) - top + 20;
+        w.unclip();
+        // A thin bar at the right when there is more below.
+        if self.tall > self.area.h {
+            bar := (self.area.h * self.area.h / self.tall).max(30);
+            by := self.area.y + (self.down * (self.area.h - bar).f64() / (self.tall - self.area.h + 40).max(1).f64()).i64();
+            w.pill(rect(left + width + 14, by, 4, bar), 0xffffff, 0.28, 0xffffff, 0.28, 0, 0.0);
+        }
+    }
+}

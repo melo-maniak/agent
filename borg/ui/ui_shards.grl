@@ -8,6 +8,7 @@ use net_tunnel;
 use process;
 use ui_geometry;
 use ui_glass;
+use ui_project;
 use ui_sessions;
 use ui_transcript;
 use ui_type;
@@ -160,6 +161,9 @@ fn windows_path(path: []u8) -> []u8 {
     for i in out.len() { if out[i] == 47 { out[i] = 92; } }
     out
 }
+
+// Opens a file or folder with the program Windows has for it.
+pub fn explore(path: []u8) { start([b"C:\\Windows\\explorer.exe".to_vec(), windows_path(path)]); }
 
 fn start(argv: [][]u8) {
     // Nobody waits for it: a file viewer or a tool lives on its own.
@@ -343,6 +347,9 @@ pub struct Pane {
     // What a click asks the window to do.
     pub open_chat: []u8 = [],
     pub say: string = "".to_string(),
+    // The folder he just opened: its page goes beside the pane.
+    pub picked: u64 = u64::MAX,
+    pub closed: bool = false,
     pub typing: u8 = 0,
     pos: f64 = 0.0,
     slide_from: f64 = 0.0,
@@ -767,6 +774,21 @@ impl Pane {
             self.size_folder(k);
         }
         self.follow = if opening { at } else { u64::MAX };
+        if opening { self.picked = at; } else { self.closed = true; }
+    }
+
+    // Everything the project page needs from here.
+    pub fn show_page(&mut self, page: &mut ui_project::Page) {
+        if self.picked >= self.folders.len() { return; }
+        i := self.picked;
+        self.picked = u64::MAX;
+        mut past := []ui_project::Past();
+        for c in &self.chats {
+            if c.proj != self.folders[i].label { continue; }
+            past.push(ui_project::Past { title: c.title.to_string(), when: date_text(c.mins), summary: c.summary.to_string(), id: c.id.to_vec() });
+        }
+        d := fs::join(&fs::join(&root(), b"context/projects").bytes, self.folders[i].dir.bytes()).bytes;
+        page.open(&self.folders[i].label, d, self.folders[i].col, past);
     }
 
     pub fn click(&mut self, x: i64, y: i64, off: i64) {

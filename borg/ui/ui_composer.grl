@@ -1465,6 +1465,8 @@ impl Composer {
         app.dirty = true;
     }
 
+    pub fn filled(&self) -> bool { self.editor.text().trim().len() > 0 || self.image.bytes.len() > 0 }
+
     pub fn multiline(&self) -> bool { self.lines.len() > 1 || self.composing() }
 
     pub fn key(&mut self, app: &mut ui_sessions::Browser, code: u32, mods: u32) {

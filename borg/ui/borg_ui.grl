@@ -12,6 +12,7 @@ use ui_geometry;
 use ui_rows;
 use ui_reading;
 use ui_cyber;
+use ui_project;
 use ui_orb;
 use ui_sessions;
 use ui_bg;
@@ -667,6 +668,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
     mut shards := ui_shards::new();
     mut side := ui_shards::side();
     mut cyber := ui_cyber::new();
+    mut project := ui_project::new();
     mut choice_rects := []ui_geometry::Rect();
     mut bg_pop := ui_bg::new();
     mut settings := ui_settings::new();
@@ -945,8 +947,12 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     if app.transcript.type_on(ui_window::ticks()) { reader.typing_moved = true; }
                     // Back to the chat as soon as he sends something.
                     if cyber.on && drafts[draft].sending() { cyber.show(false); }
-                    cyber_page := cyber.on && beside;
-                    if cyber_page { cyber.paint(w, 32 + reader.push, chat - 64 - reader.give, bottom); }
+                    if drafts[draft].sending() { project.on = false; }
+                    shards.show_page(&mut project);
+                    if shards.closed { shards.closed = false; project.on = false; }
+                    cyber_page := (cyber.on || project.on) && beside;
+                    if project.on && beside { project.paint(w, 32 + reader.push, chat - 64 - reader.give, bottom); }
+                    else if cyber_page { cyber.paint(w, 32 + reader.push, chat - 64 - reader.give, bottom); }
                     else { reader.paint(w, app, bottom, chat); }
                     w.veil = 1.0;
                     w.set_text_alpha(1.0);
@@ -1265,6 +1271,9 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 && (ui_geometry::contains(cyber.borg_tab, x, y) || ui_geometry::contains(cyber.cyber_tab, x, y)) {
                 shape = .Hand;
                 hkey = 5643;
+            } else if reading && !editing && project.on && !shards.contains(x, y) && y > 36 && ui_geometry::contains(project.area, x, y) {
+                if project.over_link(x, y) { shape = .Hand; }
+                hkey = 5900 + (y / 10).u64();
             } else if reading && !editing && cyber.on && reader.focused_tool == 0 && !app.focused_subagent && !shards.contains(x, y) && !side.contains(x, y)
                 && y > 34 && ui_geometry::contains(cyber.area, x, y) {
                 if cyber.over_link(x, y) { shape = .Hand; hkey = 5644; }
@@ -1578,6 +1587,11 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 app.dirty = true;
                 continue;
             }
+            if e.kind == 0x403 && project.on && ui_geometry::contains(project.area, sx.i64(), sy.i64()) {
+                project.wheel(if e.y.to_bits() == 1 { -e.x.f64() } else { e.x.f64() });
+                app.dirty = true;
+                continue;
+            }
             if e.kind == 0x403 && cyber.on && ui_geometry::contains(cyber.area, sx.i64(), sy.i64()) {
                 cyber.wheel(if e.y.to_bits() == 1 { -e.x.f64() } else { e.x.f64() });
                 app.dirty = true;
@@ -1587,6 +1601,29 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 to_borg := ui_geometry::contains(cyber.borg_tab, e.x.i64(), e.y.i64());
                 if to_borg || ui_geometry::contains(cyber.cyber_tab, e.x.i64(), e.y.i64()) {
                     cyber.show(!to_borg);
+                    project.on = false;
+                    app.dirty = true;
+                    continue;
+                }
+                if project.on && e.y.i64() > 36 && ui_geometry::contains(project.area, e.x.i64(), e.y.i64()) {
+                    act := project.click(e.x.i64(), e.y.i64());
+                    if act == ui_project::DO_CLOSE || act == ui_project::DO_CONTINUE { project.on = false; }
+                    if act == ui_project::DO_CONTINUE && draft < drafts.len() {
+                        // Sent at once, unless he was writing something or Borg is busy.
+                        empty := !drafts[draft].filled();
+                        drafts[draft].insert_text(&project.words());
+                        if empty && !app.running { drafts[draft].submit_now(app); }
+                    }
+                    if project.open_chat.len() == 16 && !app.pending && app.online {
+                        for i in app.rows.len() {
+                            if app.rows[i].id.as_slice()[..] == project.open_chat[..] && !app.rows[i].id.eq(&app.active) {
+                                app.cursor = i;
+                                reading = false;
+                                opening = true;
+                            }
+                        }
+                    }
+                    project.open_chat = [];
                     app.dirty = true;
                     continue;
                 }
