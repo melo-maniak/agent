@@ -3711,7 +3711,7 @@ fn main() -> u64 {
     while true {
         if now_s() - fresh >= 120 {
             fresh = now_s();
-            for l in logins(&borg(&["accounts", "--json"])) { if l.five >= 0.0 || l.week >= 0.0 { refresh(&l.name); } }
+            for l in logins(&borg(&["accounts", "--json"])) { refresh(&l.name); }      // also without numbers: borgd forgets them when it restarts
         }
         mut raw := borg(&["accounts", "--json"]);
         mut all := logins(&raw);
