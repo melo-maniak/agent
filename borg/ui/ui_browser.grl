@@ -138,14 +138,17 @@ impl Web {
     }
 
     fn button(&mut self, w: &mut ui_window::Window, x: i64, y: i64, text: &str, name: &str, act: u64) {
-        r := rect(x, y, 30, 28);
+        word := text.len() > 4;
+        r := rect(x, y, if word { 58 } else { 30 }, 28);
         self.hits.push((r, act));
         w.describe(.Button, name, "", false, r.x, r.y, r.w, r.h);
         (px, py) := w.pointer_pos();
         hot := px > 0.0 && ui_geometry::contains(r, px.i64(), py.i64());
         if hot { w.card(r, 8.0, 3.0, 0.0, 0xff9f43, 0.20, 0xff9f43, 0.20, 0, 0.0); }
-        tw := w.label_width(text, 15.0, 550.0) ?? 12;
-        w.label(x + (30 - tw) / 2, y + 20, tw + 4, text, if hot { 0xffffff } else { GOLD }, 15.0, 550.0);
+        tw := w.label_width(text, if word { 12.5 } else { 15.0 }, 550.0) ?? 12;
+        ink: u32 = if hot { 0xffffff } else { GOLD };
+        if word { w.label(x + (r.w - tw) / 2, y + 19, tw + 4, text, ink, 12.5, 550.0); }
+        else { w.label(x + (r.w - tw) / 2, y + 20, tw + 4, text, ink, 15.0, 550.0); }
     }
 
     pub fn paint(&mut self, w: &mut ui_window::Window, bottom: i64) {
@@ -178,10 +181,10 @@ impl Web {
         y := self.area.y + 6;
         self.button(w, x + 8, y, "←", "Back", DO_BACK);
         self.button(w, x + 40, y, "→", "Forward", DO_FORWARD);
-        self.button(w, x + 72, y, "↻", "Reload", DO_RELOAD);
+        self.button(w, x + 72, y, "Reload", "Reload", DO_RELOAD);
         self.button(w, x + wide - 72, y, if self.wide { "›" } else { "‹" }, if self.wide { "Make it smaller" } else { "Make it bigger" }, DO_WIDE);
         self.button(w, x + wide - 38, y, "×", "Close the browser", DO_CLOSE);
-        field := rect(x + 110, y, (wide - 190).max(60), 28);
+        field := rect(x + 138, y, (wide - 218).max(60), 28);
         self.hits.push((field, DO_TYPE));
         w.describe(.Button, "Address or search", &self.url, self.typing, field.x, field.y, field.w, field.h);
         w.card(field, 9.0, 3.0, 1.0, 0x05080c, 0.7, 0x05080c, 0.7, if self.typing { 0xff9f43 } else { 0xffffff }, if self.typing { 0.8 } else { 0.10 });

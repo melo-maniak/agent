@@ -25,6 +25,7 @@ extern "C" lib "user32" fn MsgWaitForMultipleObjects(n: u32, handles: u64, all: 
 extern "C" lib "user32" fn GetPropA(hwnd: u64, name: CStr) -> u64;
 extern "C" lib "user32" fn SetPropA(hwnd: u64, name: CStr, value: u64) -> i32;
 extern "C" lib "user32" fn IsWindow(hwnd: u64) -> i32;
+extern "C" lib "user32" fn GetWindow(hwnd: u64, which: u32) -> u64;
 extern "C" lib "user32" fn IsIconic(hwnd: u64) -> i32;
 extern "C" lib "user32" fn IsWindowVisible(hwnd: u64) -> i32;
 extern "C" lib "user32" fn ShowWindow(hwnd: u64, cmd: i32) -> i32;
@@ -146,6 +147,8 @@ fn main() -> u64 {
     room := unsafe { VirtualAlloc(0, 4096, 0x3000, 4) };
     _ := com2(view, 25, room + 32);
     page := peek(room + 32);
+    // Half a window wide: pages a bit smaller, so more of them fits.
+    unsafe { _ := code(peek(peek(view) + 64)).as_cfn<extern "C" fn(u64, f64) -> i64>()(view, 0.8); }
     _ := com3(page, 44, with(listener(), popup), room + 40);
     reader := with(listener(), words);
     mut asked := told_by(home, "BorgWebDo\0");
@@ -191,6 +194,12 @@ fn main() -> u64 {
             }
         }
         if up != shown { shown = up; unsafe { _ := ShowWindow(hwnd, if up { 4 } else { 0 }); } _ := com2(view, 4, if up { 1 } else { 0 }); }
+        if shown {
+            // Always right on top of the Borg window, whatever that one does.
+            mut over := unsafe { GetWindow(home, 3) };
+            while over != 0 && over != hwnd && unsafe { IsWindowVisible(over) } == 0 { over = unsafe { GetWindow(over, 3) }; }
+            if over != hwnd { unsafe { _ := SetWindowPos(hwnd, GetWindow(home, 3), 0, 0, 0, 0, 0x13); } }
+        }
         now := host::now_ms();
         if shown && now - looked > 300 {
             looked = now;
