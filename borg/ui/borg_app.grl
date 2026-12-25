@@ -5,6 +5,7 @@ use fs;
 use host;
 use json;
 use mem;
+use sha256;
 use process;
 
 // The sphere app's logic, moved here piece by piece from borg_ui.py (his order, 12-25). No window. Started by the Python app
@@ -69,6 +70,24 @@ extern "C" lib "dwmapi" fn DwmGetWindowAttribute(h: u64, what: u32, out: CMutPtr
 extern "C" lib "ws2_32" as "bind" fn ws_bind(s: u64, at: CPtr, n: i32) -> i32;
 extern "C" lib "ws2_32" as "select" fn ws_select(n: i32, a: u64, b: CMutPtr, c: u64, wait: CPtr) -> i32;
 extern "C" lib "ws2_32" fn ioctlsocket(s: u64, what: u32, v: CMutPtr) -> i32;
+extern "C" lib "ole32" fn CoTaskMemFree(p: u64);
+extern "C" lib "kernel32" fn GetExitCodeProcess(p: u64, out: CMutPtr) -> i32;
+extern "C" lib "advapi32" fn RegOpenKeyExA(k: u64, name: CStr, o: u32, rights: u32, out: CMutPtr) -> i32;
+extern "C" lib "advapi32" fn RegEnumKeyExA(k: u64, i: u32, name: CMutPtr, n: CMutPtr, a: u64, b: u64, c: u64, d: u64) -> i32;
+extern "C" lib "advapi32" fn RegQueryValueExA(k: u64, name: CStr, a: u64, kind: u64, v: CMutPtr, n: CMutPtr) -> i32;
+extern "C" lib "advapi32" fn RegCloseKey(k: u64) -> i32;
+extern "C" lib "gdi32" fn CreateCompatibleDC(dc: u64) -> u64;
+extern "C" lib "gdi32" fn CreateDIBSection(dc: u64, info: CPtr, usage: u32, bits: CMutPtr, section: u64, offset: u32) -> u64;
+extern "C" lib "gdi32" fn SelectObject(dc: u64, thing: u64) -> u64;
+extern "C" lib "gdi32" fn SetBkMode(dc: u64, mode: i32) -> i32;
+extern "C" lib "gdi32" fn SetTextColor(dc: u64, c: u32) -> u32;
+extern "C" lib "gdi32" fn TextOutW(dc: u64, x: i32, y: i32, t: CPtr, n: i32) -> i32;
+extern "C" lib "gdi32" fn GetTextExtentPoint32W(dc: u64, t: CPtr, n: i32, size: CMutPtr) -> i32;
+extern "C" lib "gdi32" fn CreateFontW(h: i32, w: i32, e: i32, o: i32, weight: i32, i: u32, u: u32, s: u32, set: u32, out: u32, clip: u32, q: u32, pitch: u32, face: CPtr) -> u64;
+extern "C" lib "user32" fn CreateWindowExA(ex: u32, class: CStr, title: CStr, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, app: u64, data: u64) -> u64;
+extern "C" lib "user32" fn UpdateLayeredWindow(hwnd: u64, screen: u64, at: CPtr, size: CPtr, dc: u64, from: CPtr, key: u32, blend: CPtr, flags: u32) -> i32;
+extern "C" lib "user32" fn PeekMessageA(msg: CMutPtr, hwnd: u64, first: u32, last: u32, remove: u32) -> i32;
+extern "C" lib "user32" fn DispatchMessageA(msg: CPtr) -> u64;
 extern "C" lib "winmm" fn waveInGetNumDevs() -> u32;
 extern "C" lib "winmm" fn waveInGetDevCapsW(id: u64, caps: CMutPtr, n: u32) -> u32;
 extern "C" lib "winmm" fn waveInOpen(out: CMutPtr, id: u32, format: CPtr, call: u64, me: u64, flags: u32) -> u32;
@@ -664,7 +683,7 @@ fn follow(sid: &str, from: i64) {
 fn ask(sid: &str, id: &str, what: &str) {
     // From the chat's own end: the number session.prompt gives runs ahead of it (12-22).
     mut start: i64 = -1;
-    for _ in 3 {
+    for _ in 10 {
         if Some(doc) := history(sid, "\"newest_first\": true, \"limit\": 1") {
             start = 0;
             if Some(hv) := doc.get("hits") { if Some(hits) := hv.as_array() { for h in hits { start = start.max(sequence(h)); } } }
@@ -672,9 +691,10 @@ fn ask(sid: &str, id: &str, what: &str) {
         }
     }
     if start < 0 { out("{\"k\": \"failed\", \"why\": \"no history\"}"); return; }
-    if call("session.prompt", f"{{\"session_id\": \"{sid}\", \"message_id\": \"{id}\", \"text\": \"{escaped(what)}\", \"attachments\": [], \"delivery\": \"queue\"}}", 30000).is_none() {
-        out("{\"k\": \"failed\", \"why\": \"not sent\"}"); return;
-    }
+    // The engine drops a call now and then; the same id twice counts once (tried 12-25), so asking again is safe.
+    mut taken := false;
+    for _ in 8 { if call("session.prompt", f"{{\"session_id\": \"{sid}\", \"message_id\": \"{id}\", \"text\": \"{escaped(what)}\", \"attachments\": [], \"delivery\": \"queue\"}}", 30000).is_some() { taken = true; break; } host::sleep_ms(150); }
+    if !taken { out("{\"k\": \"failed\", \"why\": \"not sent\"}"); return; }
     out(&f"{{\"k\": \"sent\", \"seq\": {start}}}");
     wanted := what.bytes().trim().to_text_lossy();
     begun := host::now_ms();
@@ -2204,6 +2224,7 @@ struct Core {
     // what he sees
     shown: string = "".to_string(), said: string = "".to_string(), said_n: string = "0".to_string(), notice: string = "".to_string(), notice_at: u64 = 0, acct: string = "".to_string(), usage: string = "".to_string(), lim: string = "".to_string(),
     show_later: u64 = 0, trash: [](u64, string) = [], meet_end: string = "".to_string(), video_end: string = "".to_string(),
+    acts: []string = [], specs: string = "{}".to_string(), t_turn: u64 = 0, sign: Kid,
     accounts: Kid, quit_at: u64 = 0, run: bool = true, restarting: u64 = 0, meet: string = "".to_string(), meet_t: u64 = 0, video: string = "".to_string(), video_t: u64 = 0
 }
 
@@ -2428,6 +2449,7 @@ impl Core {
         id := text(&m, "id");
         if cmd == "open" { self.set("ready"); }
         else if cmd == "close" { self.hide(); }
+        else if cmd == "window" { self.show(); }
         else if cmd == "say" { self.speak(&letters(&text(&m, "text"), 200)); }
         else if cmd == "tool" {
             self.log(&f"window button: {id} state {self.state}");
@@ -2575,6 +2597,9 @@ impl Core {
         p := f"{if note.len() > 0 { f"{note}\n\n" } else { "".to_string() }}[{self.now_tag()}. Voice (Borg mode). Context: context\\latest.json + context\\latest.png. Follow BORG_VOICE.md: speak inside <say>…</say>, start with a short <say> right away.{slang}{skills(rest)}]\n{rest}";
         self.stream = Stream { .. };
         self.first_word = 0;
+        self.acts = [];
+        self.specs = specs_now();
+        self.t_turn = now_s();
         self.send("turn", &p);
     }
     fn now_tag(&self) -> string {
@@ -2649,6 +2674,10 @@ impl Core {
             last := small(&says[says.len() - 1]);
             self.may_clear = !clear && last.find("clear").is_some() && (last.find("chat").is_some() || last.find("conversation").is_some()) && last.find("?").is_some();
         } else if trimmed(&shown).len() > 0 { mut n: u64 = 0; for l in sentences(&shown) { if n < 2 { self.speak(&l); } n += 1; } }
+        if !clear {
+            g := self.paper(&f"{{\"msg\": \"{escaped(&self.asked)}\", \"reply\": \"{escaped(reply)}\", \"acts\": {listed(&self.acts)}, \"t0\": {self.t_turn}, \"specs\": {self.specs}}}");
+            self.jobs.push(Job { what: "guard".to_string(), kid: launch(f"\"{self.exe()}\" guard \"{g}\"", 0), a: f"{self.turn}", b: g, t0: host::now_ms(), .. });
+        }
         self.last_says = says;
         self.ex_user = self.asked.to_string();
         self.ex_reply = shown;
@@ -2711,6 +2740,10 @@ impl Core {
         else if j.what == "steer" { if end == "sent" { self.log("said while working -> into the same chat"); } else { self.extra.push((j.a, j.text, j.t0 + 1)); self.extra_at = host::now_ms() + 1000; } }
         else if j.what == "french" { self.mouth.say(&f"{{\"do\": \"got\", \"seq\": {j.a}, \"file\": \"{if fs::exists(j.b.bytes()) { escaped(&j.b) } else { "".to_string() }}\"}}"); self.trash.push((host::now_ms() + 5000, j.b)); }
         else if j.what == "account" { n := if j.a == "default" { "1" } else { "2" }; fs::remove_file(&file("context/accounts.json")).ignore(); say := f"Switched to Cyberchrome {n}."; self.note(&say); self.speak(&say); self.set("ready"); }
+        else if j.what == "guard" {
+            fs::remove_file(j.b.bytes()).ignore();
+            if j.text.len() > 0 && mine { self.log(&f"guard send-back: {letters(&j.text, 300)}"); if self.busy { self.waiting.push(j.text); } else { t := j.text; self.ask(&t); } }
+        }
         else if j.what == "net" {
             if j.text == "ok" { self.note("Something went wrong with that question. Please ask me again."); self.speak("Sorry, that went wrong. Please ask me again."); }
             else { self.note("The internet connection is down. I can't reach Claude."); self.speak("No internet right now, so I can't think. Call notes, screen recording and dictation still work."); }
@@ -2735,7 +2768,8 @@ impl Core {
                     piece := if self.jobs[k].text.len() > 0 { f"\n\n{t}" } else { t };
                     self.jobs[k].text.append(&piece);
                     if talk { for s in self.stream.feed(&piece) { say.push(s); } }
-                } else if kind == "tool" { self.last_step = text(&e, "name"); }
+                } else if kind == "tool" { self.last_step = text(&e, "name"); if talk { self.acts.push(f"{self.last_step} {text(&e, "args")}"); } }
+                else if kind == "guard" { self.jobs[k].text = text(&e, "v"); end = kind; }
                 else if kind == "before" { self.last_step = "finishing the previous job".to_string(); }
                 else if kind == "words" { self.jobs[k].text = text(&e, "v"); end = kind; }
                 else if kind == "chat" { self.jobs[k].text = text(&e, "sid"); end = kind; }
@@ -2976,6 +3010,8 @@ impl Core {
     fn health(&mut self) {
         if self.accounts.gone && self.accounts.tries < 5 { tries := self.accounts.tries + 1; self.accounts.shut(); self.accounts = launch(f"\"{file("app/bin/borg-app.exe").to_text_lossy()}\" {unsafe { GetCurrentProcessId() }}", tries); }
         _ := self.accounts.lines();
+        _ := self.sign.lines();
+        if self.sign.gone && self.sign.tries < 5 { tries := self.sign.tries + 1; self.sign.shut(); self.sign = launch(f"\"{self.exe()}\" badge {9879 + self.off}", tries); }
         raw := fs::read(&file("context/accounts.json")) ?? return;
         doc := parsed(&raw) ?? return;
         self.acct = text(&doc, "line");
@@ -3181,7 +3217,7 @@ fn core() -> u64 {
     seen := off == 0;
     none := |job: &str| -> Link { Link { job: job.to_string(), kid: Kid { .. }, .. } };
     mut a := Core {
-        off, seen, words: words(), c, c_raw: raw, ears: launch(f"\"{self_exe}\" ears", 1), mouth: Kid { .. }, watch: Kid { .. }, accounts: Kid { .. },
+        off, seen, words: words(), c, c_raw: raw, ears: launch(f"\"{self_exe}\" ears", 1), mouth: Kid { .. }, watch: Kid { .. }, accounts: Kid { .. }, sign: Kid { .. },
         circle: if seen { Link::begin("", &circle) } else { none("") }, edge: if seen { Link::begin("edge", &circle) } else { none("edge") },
         frost: if seen { Link::begin("frost", &circle) } else { none("frost") }, wind: if seen { Link::begin("wind", &circle) } else { none("wind") }, helpers: []u64[0; 4], ..
     };
@@ -3247,12 +3283,379 @@ fn core() -> u64 {
     }
     a.quiet();
     for l in [&mut a.circle, &mut a.edge, &mut a.frost, &mut a.wind] { l.post(0x8005, 0, 0, true); }
-    for k in [&mut a.ears, &mut a.mouth, &mut a.watch, &mut a.accounts] { k.end(); }
+    for k in [&mut a.ears, &mut a.mouth, &mut a.watch, &mut a.accounts, &mut a.sign] { k.end(); }
     0
+}
+
+// ---- badge: the red sign at the top of the screen while something records, or a program uses the microphone or the camera
+// (was RecBadge and cam_mic_in_use). A click opens the Borg window. Ends with the app.
+fn wide(t: &str) -> []u8 { mut o := []u8(); for c in signs(t) { if c < 0x10000 { o.push((c & 255).u8()); o.push((c >> 8).u8()); } else { v := c - 0x10000; hi := 0xD800 + (v >> 10); lo := 0xDC00 + (v & 1023); o.push((hi & 255).u8()); o.push((hi >> 8).u8()); o.push((lo & 255).u8()); o.push((lo >> 8).u8()); } } o }
+fn drop_it(object: u64) { if object != 0 { unsafe { _ := part_of(object, 2).as_cfn<extern "C" fn(u64) -> u32>()(object); } } }
+
+fn nice(t: &str) -> string {
+    n := small(t);
+    for (a, b) in [("msedge", "Edge"), ("chrome", "Chrome"), ("firefox", "Firefox"), ("mstiams", "Teams"), ("msteams", "Teams"), ("ms-teams", "Teams"), ("zoom", "Zoom"), ("discord", "Discord"), ("obs64", "OBS"), ("ableton live 12 suite", "Ableton"), ("whatsapp", "WhatsApp"), ("windowscamera", "Camera app"), ("skype", "Skype"), ("bioenrollment", "Windows Hello")] { if n == a { return b.to_string(); } }
+    t.to_string()
+}
+fn program_of(id: u32) -> string {
+    p := unsafe { OpenProcess(0x1000, 0, id) };
+    if p == 0 { return "".to_string(); }
+    mut name := []u8[0; 520];
+    mut n := []u8[8, 2, 0, 0];
+    good := unsafe { QueryFullProcessImageNameA(p, 0, name.cptr_mut(), n.cptr_mut()) };
+    unsafe { _ := CloseHandle(p); }
+    if good == 0 { return "".to_string(); }
+    full := name[..u32_of(&n).u64().min(520)].to_vec();
+    mut from: u64 = 0;
+    for i in full.len() { if full[i] == 92 { from = i + 1; } }
+    b := full[from..].to_vec();
+    if small(&b.to_text_lossy()).ends_with(".exe") { b[..b.len() - 4].to_text_lossy() } else { b.to_text_lossy() }
+}
+
+// Programs that record from a microphone right now, asked from Windows' sound system.
+fn mic_users() -> []string {
+    mut out := []string();
+    mut o := []u8[0; 8];
+    list := guid("BCDE0395-E52F-467C-8E3D-C4579291692E");
+    list_way := guid("A95664D2-9614-4F35-A746-DE8DB63617E6");
+    manager_way := guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");
+    owner_way := guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D");
+    mut name_key := guid("A45C254E-DF1C-4EFD-8020-67D146A850E0");
+    low_bytes(&mut name_key, 14, 4);
+    if unsafe { CoCreateInstance(list.cptr(), 0, 1, list_way.cptr(), o.cptr_mut()) } != 0 { return out; }
+    all := u64_in(&o);
+    if unsafe { part_of(all, 3).as_cfn<extern "C" fn(u64, i32, u32, CMutPtr) -> i32>()(all, 1, 1, o.cptr_mut()) } != 0 { drop_it(all); return out; }
+    some := u64_in(&o);
+    mut n := []u8[0; 4];
+    unsafe { _ := part_of(some, 3).as_cfn<extern "C" fn(u64, CMutPtr) -> i32>()(some, n.cptr_mut()); }
+    for i in u32_of(&n) {
+        if unsafe { part_of(some, 4).as_cfn<extern "C" fn(u64, u32, CMutPtr) -> i32>()(some, i, o.cptr_mut()) } != 0 { continue; }
+        device := u64_in(&o);
+        mut cable := false;      // Windows' own "listen" on the virtual cable is the way to his JBL, not a microphone
+        if unsafe { part_of(device, 4).as_cfn<extern "C" fn(u64, u32, CMutPtr) -> i32>()(device, 0, o.cptr_mut()) } == 0 {
+            store := u64_in(&o);
+            mut v := []u8[0; 24];
+            got := unsafe { part_of(store, 5).as_cfn<extern "C" fn(u64, CPtr, CMutPtr) -> i32>()(store, name_key.cptr(), v.cptr_mut()) };
+            if got == 0 && v[0] == 31 {
+                at := u64_in(&v[8..16]);
+                mut t := []u8();
+                for k in 100u64 { c := unsafe { from_exposed<u8>(at + k * 2).read() }; if c == 0 { break; } t.push(c); }
+                cable = t.find(b"VB-Audio").is_some();
+                unsafe { CoTaskMemFree(at); }
+            }
+            drop_it(store);
+        }
+        if unsafe { part_of(device, 3).as_cfn<extern "C" fn(u64, CPtr, u32, u64, CMutPtr) -> i32>()(device, manager_way.cptr(), 1, 0, o.cptr_mut()) } == 0 {
+            manager := u64_in(&o);
+            if unsafe { part_of(manager, 5).as_cfn<extern "C" fn(u64, CMutPtr) -> i32>()(manager, o.cptr_mut()) } == 0 {
+                users := u64_in(&o);
+                mut m := []u8[0; 4];
+                unsafe { _ := part_of(users, 3).as_cfn<extern "C" fn(u64, CMutPtr) -> i32>()(users, m.cptr_mut()); }
+                for j in u32_of(&m) {
+                    if unsafe { part_of(users, 4).as_cfn<extern "C" fn(u64, u32, CMutPtr) -> i32>()(users, j, o.cptr_mut()) } != 0 { continue; }
+                    one := u64_in(&o);
+                    mut st := []u8[0; 4];
+                    unsafe { _ := part_of(one, 3).as_cfn<extern "C" fn(u64, CMutPtr) -> i32>()(one, st.cptr_mut()); }
+                    if u32_of(&st) == 1 && unsafe { part_of(one, 0).as_cfn<extern "C" fn(u64, CPtr, CMutPtr) -> i32>()(one, owner_way.cptr(), o.cptr_mut()) } == 0 {
+                        owner := u64_in(&o);
+                        mut id := []u8[0; 4];
+                        unsafe { _ := part_of(owner, 14).as_cfn<extern "C" fn(u64, CMutPtr) -> i32>()(owner, id.cptr_mut()); }
+                        p := program_of(u32_of(&id));
+                        l := small(&p);
+                        if p.len() > 0 && !(cable && l == "svchost") && !l.starts_with("python") && !l.starts_with("borg-") {
+                            shown := if l.starts_with("ffmpeg") { "ffmpeg".to_string() } else { nice(&p) };
+                            // Live always holds the microphone; it only counts while it records.
+                            quiet := l.starts_with("ableton") && ableton("session").find("\"recording\": false").is_some();
+                            if !quiet && !listed_in(&out, &shown) { out.push(shown); }
+                        }
+                        drop_it(owner);
+                    }
+                    drop_it(one);
+                }
+                drop_it(users);
+            }
+            drop_it(manager);
+        }
+        drop_it(device);
+    }
+    drop_it(some);
+    drop_it(all);
+    out
+}
+
+// Programs that use the camera: Windows keeps that in the registry, "stopped at 0" = still in use.
+fn camera_users(path: &str, out: &mut []string) {
+    mut k := []u8[0; 8];
+    if unsafe { RegOpenKeyExA(0xFFFFFFFF80000001, f"{path}\0".cstr(), 0, 0x20019, k.cptr_mut()) } != 0 { return; }
+    key := u64_in(&k);
+    for i in 400u32 {
+        mut name := []u8[0; 512];
+        mut n := []u8[0, 2, 0, 0];
+        if unsafe { RegEnumKeyExA(key, i, name.cptr_mut(), n.cptr_mut(), 0, 0, 0, 0) } != 0 { break; }
+        sub := name[..u32_of(&n).u64()].to_text_lossy();
+        if sub == "NonPackaged" { camera_users(f"{path}\\{sub}", out); continue; }
+        mut s := []u8[0; 8];
+        if unsafe { RegOpenKeyExA(key, f"{sub}\0".cstr(), 0, 0x20019, s.cptr_mut()) } != 0 { continue; }
+        value := |what: &str| -> u64? { mut v := []u8[0; 8]; mut m := []u8[8, 0, 0, 0]; if unsafe { RegQueryValueExA(u64_in(&s), what.cstr(), 0, 0, v.cptr_mut(), m.cptr_mut()) } != 0 { return None; } Some(u64_in(&v)) };
+        stop := value("LastUsedTimeStop\0") ?? 1;
+        start := value("LastUsedTimeStart\0") ?? 0;
+        unsafe { _ := RegCloseKey(u64_in(&s)); }
+        if stop != 0 || start == 0 || small(&sub).find("python").is_some() { continue; }
+        b := sub.bytes();
+        mut from: u64 = 0;
+        for j in b.len() { if b[j] == 35 { from = j + 1; } }
+        mut one := b[from..].to_text_lossy();
+        if from > 0 { if small(&one).ends_with(".exe") { one = one.bytes()[..one.len() - 4].to_text_lossy(); } }
+        else { if Some(u) := one.find("_") { one = one.bytes()[..u].to_text_lossy(); } c := one.bytes().to_vec(); mut d: u64 = 0; for j in c.len() { if c[j] == 46 { d = j + 1; } } one = c[d..].to_text_lossy(); }
+        shown := nice(&one);
+        if !listed_in(out, &shown) { out.push(shown); }
+    }
+    unsafe { _ := RegCloseKey(key); }
+}
+
+fn sign_text() -> string {
+    now := now_s();
+    mut t0: u64 = 0;
+    mut what := "".to_string();
+    for (name, label) in [("context/recording.json", "Screen"), ("context/meeting.json", "Call notes")] {
+        Some(d) := parsed(&(fs::read(&file(name)) ?? []u8())) else { continue; };
+        if !lives(number(&d, "pid", 0.0).i64().u32()) { continue; }
+        at := number(&d, "t0", 0.0).i64().u64();
+        if t0 == 0 || at < t0 { t0 = at; }
+        if what.len() > 0 { what.append(" + "); }
+        what.append(label);
+    }
+    mut uses := "".to_string();
+    for m in mic_users() { if uses.len() > 0 { uses.append(" · "); } uses.append(&f"Mic: {m}"); }
+    mut cams := []string();
+    camera_users("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\webcam", &mut cams);
+    for c in &cams { if uses.len() > 0 { uses.append(" · "); } uses.append(&f"Camera: {c}"); }
+    two := |v: u64| -> string { if v < 10 { f"0{v}" } else { f"{v}" } };
+    if what.len() > 0 { s := now.saturating_sub(t0); h := s / 3600; return f"REC {if h > 0 { f"{h}:" } else { "".to_string() }}{two(s / 60 % 60)}:{two(s % 60)}  {what}{if uses.len() > 0 { f"   {uses}" } else { "".to_string() }}"; }
+    if uses.len() > 0 { return f"IN USE  {uses}"; }
+    "".to_string()
+}
+
+fn badge(port: u16) {
+    unsafe { _ := SetProcessDpiAwarenessContext(u64::MAX - 3); _ := CoInitializeEx(0, 0); }
+    dpi := unsafe { GetDpiForSystem() };
+    k := dpi.f64() / 96.0;
+    h := (30.0 * k).round().i64().u64();
+    most: u64 = 1400;
+    mut info := []u8[0; 44];
+    info[0] = 40;
+    for i in 4u64 { info[4 + i] = ((most >> (8 * i)) & 255).u8(); }
+    up := 4294967296 - h;
+    for i in 4u64 { info[8 + i] = ((up >> (8 * i)) & 255).u8(); }
+    info[12] = 1;
+    info[14] = 32;
+    mut b := []u8[0; 8];
+    dc := unsafe { CreateCompatibleDC(0) };
+    map := unsafe { CreateDIBSection(dc, info.cptr(), 0, b.cptr_mut(), 0, 0) };
+    bits := u64_in(&b);
+    mut face := []u8();
+    for c in "Segoe UI Semibold\0".bytes() { face.push(c); face.push(0); }
+    font := unsafe { CreateFontW(0 - (13.4 * k).round().i64().i32(), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 4, 0, face.cptr()) };
+    hwnd := unsafe { CreateWindowExA(0x08080088, "Static\0".cstr(), "Borg badge\0".cstr(), 0x80000100, 0, 0, most.i32(), h.i32(), 0, 0, 0, 0) };
+    unsafe { _ := SelectObject(dc, map); _ := SelectObject(dc, font); _ := SetBkMode(dc, 1); _ := SetTextColor(dc, 0xEBEBFF); }
+    from := unsafe { GetStdHandle(0xFFFFFFF6) };
+    mut n := []u8[0; 4];
+    mut msg := []u8[0; 64];
+    mut words := "".to_string();
+    mut want := "".to_string();
+    mut solid := 0.0;
+    mut next: u64 = 0;
+    mut seen := false;
+    while unsafe { PeekNamedPipe(from, 0, 0, 0, n.cptr_mut(), 0) } != 0 {
+        now := host::now_ms();
+        if now >= next { next = now + 1000; want = sign_text(); if want.len() > 0 { words = want.to_string(); } }
+        while unsafe { PeekMessageA(msg.cptr_mut(), 0, 0, 0, 1) } != 0 {
+            if u32_of(&msg[8..12]) == 0x201 {
+                s := unsafe { WSASocketW(2, 2, 17, 0, 0, 0x80) };
+                to := []u8[2, 0, (port >> 8).u8(), (port & 255).u8(), 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+                w := b"{\"cmd\": \"window\"}";
+                unsafe { _ := ws_connect(s, to.cptr(), 16); _ := ws_send(s, w.cptr(), w.len().i32(), 0); _ := closesocket(s); }
+            }
+            unsafe { _ := DispatchMessageA(msg.cptr()); }
+        }
+        solid = if want.len() > 0 { (solid + 0.1).min(1.0) } else { (solid - 0.1).max(0.0) };
+        if solid <= 0.0 { if seen { seen = false; unsafe { _ := ShowWindow(hwnd, 0); } } host::sleep_ms(100); continue; }
+        t := wide(&words);
+        mut size := []u8[0; 8];
+        unsafe { _ := GetTextExtentPoint32W(dc, t.cptr(), (t.len() / 2).i32(), size.cptr_mut()); }
+        w := (u32_of(&size).u64() + (44.0 * k).i64().u64()).min(most);
+        for y in h { for x in w { unsafe { from_exposed<u32>(bits + (y * most + x) * 4).write(0x780A10); } } }
+        tall := u32_of(&size[4..8]).u64();
+        unsafe { _ := TextOutW(dc, (28.0 * k).i64().i32(), ((h - tall.min(h)) / 2).i32(), t.cptr(), (t.len() / 2).i32()); }
+        r := h.f64() / 2.0;
+        glow := 0.55 + 0.45 * (now.f64() / 1000.0).sin().abs();
+        for y in h { for x in w {
+            at := bits + (y * most + x) * 4;
+            o := unsafe { from_exposed<u32>(at).read() }.u64();
+            py := y.f64() + 0.5 - r;
+            px := (x.f64() + 0.5).max(r).min(w.f64() - r);
+            far := ((x.f64() + 0.5 - px) * (x.f64() + 0.5 - px) + py * py).sqrt();
+            q := (r - far + 0.5).max(0.0).min(1.0);
+            rim := (1.0 - (r - 1.0 - far).abs()).max(0.0) * 0.8;
+            dx := x.f64() + 0.5 - 16.0 * k;
+            dot := (6.0 * k + 0.5 - (dx * dx + py * py).sqrt()).max(0.0).min(1.0) * glow;
+            mut c := [((o >> 16) & 255).f64(), ((o >> 8) & 255).f64(), (o & 255).f64()];
+            for (goal, a) in [([255.0, 40.0, 40.0], dot), ([255.0, 90.0, 90.0], rim)] { for i in 3 { c[i] = c[i] + (goal[i] - c[i]) * a; } }
+            a := q * 0.9;
+            unsafe { from_exposed<u32>(at).write((((a * 255.0).i64() << 24) | ((c[0] * a).i64() << 16) | ((c[1] * a).i64() << 8) | (c[2] * a).i64()).u32()); }
+        } }
+        across := unsafe { GetSystemMetrics(0) };
+        mut at := []u8();
+        low_bytes(&mut at, ((across.i64() - w.i64()) / 2).u64(), 4);
+        low_bytes(&mut at, (6.0 * k).i64().u64(), 4);
+        mut dim := []u8();
+        low_bytes(&mut dim, w, 4);
+        low_bytes(&mut dim, h, 4);
+        zero := []u8[0; 8];
+        blend := []u8[0, 0, (solid * 255.0).i64().u8(), 1];
+        unsafe { _ := UpdateLayeredWindow(hwnd, 0, at.cptr(), dim.cptr(), dc, zero.cptr(), 0, blend.cptr(), 2); if !seen { seen = true; _ := ShowWindow(hwnd, 4); } }
+        host::sleep_ms(if solid < 1.0 { 30 } else { 330 });
+    }
+}
+
+// ---- guard: did the answer to a spoken question do what it says? (was proof.py). Free, no AI. In: a file with msg, reply, acts,
+// t0 (start of the question) and specs (what the specs were then). Out: what Borg is sent back for, or nothing; one line in receipts.log.
+fn specs() -> [](u64, string) {
+    root := file("context/projects");
+    mut out := [](u64, string)();
+    for n in fs::list_dir(&root) ?? [][]u8() {
+        p := fs::join(&fs::join(&root, &n).bytes, b"spec.md").bytes;
+        if Ok(m) := fs::metadata(&p) { if changed(&m) + 43200 > now_s() { out.push((changed(&m), p.to_text_lossy())); } }
+    }
+    out.sort_by(|a: &(u64, string), b: &(u64, string)| -> bool { a.0 > b.0 });
+    out
+}
+fn specs_now() -> string {
+    mut o := "".to_string();
+    for s in specs() { if o.len() > 0 { o.append(", "); } o.append(&f"\"{escaped(&s.1)}\": \"{(fs::read(s.1.bytes()) ?? []u8()).sha256_hex_digest()}\""); }
+    f"{{{o}}}"
+}
+fn seen_in(pattern: &str, t: &str) -> bool { rx(pattern, true).find(&signs(t), true).is_some() }
+
+// Runs one check of a spec line, at most a minute.
+fn passes(cmd: &str) -> (bool, string) {
+    mut k := launch(f"powershell.exe -NoProfile -EncodedCommand {base64(&wide(&f"Set-Location '{slashes_back(&file("").to_text_lossy())}'; $ErrorActionPreference='Continue'; {cmd}; if($LASTEXITCODE){{exit $LASTEXITCODE}}; if(-not $?){{exit 1}}"))}", 0);
+    end := host::now_ms() + 60000;
+    mut last := "".to_string();
+    while !k.gone && host::now_ms() < end { for l in k.lines() { if l.len() > 0 && !l.starts_with("#<") && !l.starts_with("<Objs") { last = l; } } host::sleep_ms(50); }
+    if !k.gone { k.end(); return (false, "took longer than a minute".to_string()); }
+    mut c := []u8[0; 4];
+    unsafe { _ := WaitForSingleObject(k.process, 2000); _ := GetExitCodeProcess(k.process, c.cptr_mut()); }
+    k.shut();
+    (u32_of(&c) == 0, letters(&last, 150))
+}
+fn base64(b: &[u8]) -> string {
+    a := b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    mut o := []u8();
+    mut i: u64 = 0;
+    while i < b.len() {
+        x := (b[i].u64() << 16) | (if i + 1 < b.len() { b[i + 1].u64() << 8 } else { 0 }) | (if i + 2 < b.len() { b[i + 2].u64() } else { 0 });
+        o.push(a[x >> 18]); o.push(a[(x >> 12) & 63]);
+        o.push(if i + 1 < b.len() { a[(x >> 6) & 63] } else { 61 });
+        o.push(if i + 2 < b.len() { a[x & 63] } else { 61 });
+        i += 3;
+    }
+    o.to_text_lossy()
+}
+
+fn guard(path: &str) {
+    Some(d) := parsed(&(fs::read(path.bytes()) ?? []u8())) else { out("{\"k\": \"guard\"}"); return; };
+    msg := text(&d, "msg");
+    reply := text(&d, "reply");
+    acts := list_text(&d, "acts");
+    t0 := number(&d, "t0", 0.0).i64().u64();
+    mut all := "".to_string();
+    for a in &acts { all.append(a); all.append("\n"); }
+    mut good := []string();
+    mut warn := []string();
+    // code that changed
+    mut code := false;
+    for n in fs::list_dir(&file("")) ?? [][]u8() { if n.ends_with(b".py") { if Ok(m) := fs::metadata(&file(&n.to_text_lossy())) { if changed(&m) > t0 { code = true; } } } }
+    if Some(rules) := parsed(&(fs::read(&file("proof_rules.json")) ?? []u8())) { if Some(list) := rules.as_array() { for r in list {
+        a := text(r, "when_msg");
+        b := text(r, "when_reply");
+        if !((a.len() > 0 && seen_in(&a, &msg)) || (b.len() > 0 && seen_in(&b, &reply)) || (yes(r, "when_code_changed") && code)) { continue; }
+        mut miss := "".to_string();
+        if Some(nv) := r.get("need") { if Some(needs) := nv.as_array() { for n in needs {
+            only := text(n, "only_msg");
+            if only.len() > 0 && !seen_in(&only, &msg) { continue; }
+            if !seen_in(&text(n, "rx"), &all) { miss.append(&f"{if miss.len() > 0 { ", no " } else { ": no " }}{text(n, "label")}"); }
+        } } }
+        if miss.len() > 0 { warn.push(f"{text(r, "name")}{miss}"); } else { good.push(text(r, "name")); }
+    } } }
+    // his yes locks the spec he saw
+    lock_at := file("context/spec_lock.json");
+    if seen_in("^\\W*(yes|yeah|yep|ok(ay)?|go( ahead)?|start|do it|approved?)\\b|^My answers:", &msg) { if Some(sv) := d.get("specs") { if Some(now) := sv.as_object() { if now.len() > 0 {
+        mut raw := fs::read(&lock_at) ?? b"{}".to_vec();
+        for m in now { raw = with_setting(&raw, &escaped(&m.key), f"\"{m.value.as_str() ?? ""}\""); }
+        if parsed(&raw).is_some() { _ := swap_in(&lock_at, &raw); good.push("spec locked".to_string()); }
+    } } } }
+    // the steps of this job
+    mut steps: u64 = 0;
+    mut open: u64 = 0;
+    mut failed: u64 = 0;
+    sf := file("context/steps.json");
+    if Ok(m) := fs::metadata(&sf) { if changed(&m) >= t0 { if Some(s) := parsed(&(fs::read(&sf) ?? []u8())) { if Some(l) := s.as_array() { for x in l { steps += 1; if text(x, "s") == "fail" { failed += 1; } else if text(x, "s") != "done" { open += 1; } } } } } }
+    // the app runs the check of every spec line itself
+    mut bad := "".to_string();
+    if (steps > 0 && open == 0 && failed == 0) || reply.find("Spec check").is_some() {
+        now := specs();
+        mut say := []string();
+        if now.len() == 0 { say.push("spec gate: no spec.md for this job".to_string()); }
+        else {
+            p := now[0].1.to_string();
+            raw := fs::read(p.bytes()) ?? []u8();
+            part := small(&p);
+            lock := parsed(&(fs::read(&lock_at) ?? []u8())) ?? json::Value::Null;
+            was := text(&lock, &p);
+            if was.len() == 0 { say.push(f"spec gate: {part} never approved by him"); } else if was != raw.sha256_hex_digest() { say.push(f"spec gate: {part} changed after his approval"); }
+            mut his: u64 = 0;
+            for l in raw.lines() {
+                line := trimmed(&l.to_text_lossy());
+                c := line.bytes();
+                if c.len() < 6 || c[0] != 45 { continue; }
+                body0 := trimmed(&c[1..].to_text_lossy());
+                q := body0.bytes();
+                if q.len() < 4 || q[0] != 91 || q[2] != 93 { continue; }
+                body := trimmed(&q[3..].to_text_lossy());
+                name := letters(&trimmed(&(if Some(k) := body.find("|") { body.bytes()[..k].to_text_lossy() } else { body.to_string() })), 60);
+                if Some(k) := body.find("check:") {
+                    (fine_, last) := passes(&trimmed(&body.bytes()[k + 6..].to_text_lossy()));
+                    if fine_ { good.push(f"spec: {name}"); } else { say.push(f"spec: {name} FAILED ({last})"); }
+                } else if body.find("review:").is_some() { his += 1; } else { say.push(f"spec gate: '{name}' has no check: or review:"); }
+            }
+            if his > 0 { good.push(f"{his} spec lines for YOUR review"); }
+        }
+        mut list := "".to_string();
+        for s in &say { if list.len() > 0 { list.append("; "); } list.append(s); warn.push(s.to_string()); }
+        if list.len() > 0 { bad = f"[Spec gate - automatic, from the app, not the user.] Your job did not pass: {list}. Fix it now (or write the missing spec.md lines with check:/review:), then give the **Spec check:**. If you cannot fix it, tell him plainly which order is missed."; }
+    }
+    // never stop halfway without a word
+    if bad.len() == 0 && !msg.starts_with("[Finish guard") {
+        a := parsed(answer(&reply).bytes()) ?? json::Value::Null;
+        says := list_text(&a, "says");
+        last := if says.len() > 0 { trimmed(&says[says.len() - 1]) } else { "".to_string() };
+        why := if trimmed(&reply).len() == 0 { "your turn ended with no reply at all" } else if open > 0 && !last.ends_with("?") { "your step list is not finished" } else { "" };
+        if why.len() > 0 { bad = f"[Finish guard - automatic, from the app, not the user.] You stopped without reporting: {why}. Finish the job now (run commands blocking, never park), then end with a <say> saying Done or what failed + what is next."; }
+    }
+    if msg.starts_with("[Spec gate") { bad = "".to_string(); }
+    mut line := f"receipt: {acts.len()} action{if acts.len() == 1 { "" } else { "s" }}";
+    for g in &good { line.append(&f" · ✅ {g}"); }
+    for w in &warn { line.append(&f" · ⚠ {w}"); }
+    _ := add(&file("context/receipts.log"), &f"{stamp()} {line} | msg: {letters(&one_line(&msg), 120)}\n");
+    out(&f"{{\"k\": \"guard\", \"v\": \"{escaped(&bad)}\", \"line\": \"{escaped(&line)}\"}}");
 }
 
 fn main() -> u64 {
     args := env::args();
+    if args.len() == 3 && args[1] == "badge" { mut n: u16 = 0; for c in args[2].bytes() { if c >= 48 && c <= 57 { n = n * 10 + (c - 48).u16(); } } badge(n); return 0; }
+    if args.len() == 2 && args[1] == "sign" { unsafe { _ := CoInitializeEx(0, 0); } out(&sign_text()); return 0; }
+    if args.len() == 3 && args[1] == "guard" { guard(&args[2]); return 0; }
     if args.len() == 2 && args[1] == "core" { return core(); }
     if args.len() == 2 && args[1] == "net" { net(); return 0; }
     if args.len() == 2 && args[1] == "context" { context(); return 0; }
