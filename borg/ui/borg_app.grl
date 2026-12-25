@@ -39,6 +39,36 @@ extern "C" lib "kernel32" fn SetHandleInformation(h: u64, mask: u32, flags: u32)
 extern "C" lib "kernel32" fn TerminateProcess(p: u64, code: u32) -> i32;
 extern "C" lib "ole32" fn CoInitializeEx(a: u64, how: u32) -> i32;
 extern "C" lib "ole32" fn CoCreateInstance(class: CPtr, outer: u64, where: u32, id: CPtr, out: CMutPtr) -> i32;
+extern "C" lib "kernel32" fn GetCurrentProcessId() -> u32;
+extern "C" lib "kernel32" fn CreateMutexA(a: u64, own: i32, name: CStr) -> u64;
+extern "C" lib "kernel32" fn GetSystemInfo(out: CMutPtr);
+extern "C" lib "kernel32" fn SetEnvironmentVariableA(name: CStr, v: CStr) -> i32;
+extern "C" lib "kernel32" fn QueryFullProcessImageNameA(p: u64, how: u32, name: CMutPtr, n: CMutPtr) -> i32;
+extern "C" lib "kernel32" fn FileTimeToLocalFileTime(a: CPtr, b: CMutPtr) -> i32;
+extern "C" lib "kernel32" fn FileTimeToSystemTime(a: CPtr, b: CMutPtr) -> i32;
+extern "C" lib "ole32" fn CoCreateGuid(out: CMutPtr) -> i32;
+extern "C" lib "shell32" fn ShellExecuteA(h: u64, what: CStr, file: CStr, a: u64, dir: u64, show: i32) -> u64;
+extern "C" lib "user32" fn FindWindowExA(a: u64, b: u64, class: CStr, title: CStr) -> u64;
+extern "C" lib "user32" fn GetWindowThreadProcessId(h: u64, id: CMutPtr) -> u32;
+extern "C" lib "user32" fn PostMessageA(h: u64, m: u32, w: u64, l: u64) -> i32;
+extern "C" lib "user32" fn GetPropA(h: u64, name: CStr) -> u64;
+extern "C" lib "user32" fn IsWindow(h: u64) -> i32;
+extern "C" lib "user32" fn IsWindowVisible(h: u64) -> i32;
+extern "C" lib "user32" fn IsIconic(h: u64) -> i32;
+extern "C" lib "user32" fn IsZoomed(h: u64) -> i32;
+extern "C" lib "user32" fn ShowWindow(h: u64, how: i32) -> i32;
+extern "C" lib "user32" fn SetForegroundWindow(h: u64) -> i32;
+extern "C" lib "user32" fn GetTopWindow(h: u64) -> u64;
+extern "C" lib "user32" fn GetWindow(h: u64, how: u32) -> u64;
+extern "C" lib "user32" fn GetWindowRect(h: u64, r: CMutPtr) -> i32;
+extern "C" lib "user32" fn GetSystemMetrics(what: i32) -> i32;
+extern "C" lib "user32" fn GetDpiForSystem() -> u32;
+extern "C" lib "user32" fn SetProcessDpiAwarenessContext(how: u64) -> i32;
+extern "C" lib "user32" fn keybd_event(key: u8, scan: u8, flags: u32, more: u64);
+extern "C" lib "dwmapi" fn DwmGetWindowAttribute(h: u64, what: u32, out: CMutPtr, n: u32) -> i32;
+extern "C" lib "ws2_32" as "bind" fn ws_bind(s: u64, at: CPtr, n: i32) -> i32;
+extern "C" lib "ws2_32" as "select" fn ws_select(n: i32, a: u64, b: CMutPtr, c: u64, wait: CPtr) -> i32;
+extern "C" lib "ws2_32" fn ioctlsocket(s: u64, what: u32, v: CMutPtr) -> i32;
 extern "C" lib "winmm" fn waveInGetNumDevs() -> u32;
 extern "C" lib "winmm" fn waveInGetDevCapsW(id: u64, caps: CMutPtr, n: u32) -> u32;
 extern "C" lib "winmm" fn waveInOpen(out: CMutPtr, id: u32, format: CPtr, call: u64, me: u64, flags: u32) -> u32;
@@ -1896,8 +1926,1336 @@ fn ears() {
 }
 fn fine(v: f64) -> string { mut d := f"{(v * 1000000.0).round().i64()}"; while d.len() < 7 { d = f"0{d}"; } b := d.bytes(); f"{b[..b.len() - 6].to_text_lossy()}.{b[b.len() - 6..].to_text_lossy()}" }
 
+// ---- core: the app itself (was borg_ui.BorgApp). One loop; everything slow is another program it talks to:
+// ears, watch, ask, hear, chat, steer (this program), borg-voice, borg-circle, borg-app (accounts), borg-key, borg-ui (the window).
+// In: UDP 9878 the key, UDP 9879 the buttons of the window. Out: context/ui_state.json, status.json, hotkey.log.
+// BORG_CORE_TEST=<n>: ports n higher, and nothing on the screen (for core_test.py, with HOME somewhere else).
+struct Kid { process: u64 = 0, id: u32 = 0, ask: u64 = 0, answer: u64 = 0, half: []u8 = [], gone: bool = true, tries: u64 = 0, born: u64 = 0 }
+
+// Starts a program with a pipe both ways and no window of its own.
+fn launch(line: &str, tries: u64) -> Kid {
+    mut safe := []u8[0; 24];
+    safe[0] = 24;
+    safe[16] = 1;
+    mut a := []u8[0; 8];
+    mut b := []u8[0; 8];
+    mut c := []u8[0; 8];
+    mut d := []u8[0; 8];
+    unsafe {
+        _ := CreatePipe(a.cptr_mut(), b.cptr_mut(), safe.cptr(), 65536);
+        _ := CreatePipe(c.cptr_mut(), d.cptr_mut(), safe.cptr(), 1048576);
+        _ := SetHandleInformation(u64_in(&b), 1, 0);
+        _ := SetHandleInformation(u64_in(&c), 1, 0);
+    }
+    mut start := []u8[0; 104];
+    start[0] = 104;
+    start[61] = 1;
+    for i in 8 { start[80 + i] = a[i]; start[88 + i] = d[i]; start[96 + i] = d[i]; }
+    mut l := f"{line}\0".bytes().to_vec();
+    mut done := []u8[0; 24];
+    good := unsafe { CreateProcessA(0, l.cptr_mut(), 0, 0, 1, 0x08000000, 0, 0, start.cptr(), done.cptr_mut()) != 0 };
+    unsafe { _ := CloseHandle(u64_in(&a)); _ := CloseHandle(u64_in(&d)); }
+    if good { unsafe { _ := CloseHandle(u64_in(&done[8..16])); } }
+    Kid { process: if good { u64_in(&done) } else { 0 }, id: if good { u32_of(&done[16..20]) } else { 0 }, ask: u64_in(&b), answer: u64_in(&c), half: [], gone: !good, tries, born: host::now_ms() }
+}
+
+impl Kid {
+    fn say(&self, line: &str) {
+        if self.gone { return; }
+        full := f"{line}\n";
+        mut n := []u8[0; 4];
+        unsafe { _ := WriteFile(self.ask, full.bytes().cptr(), full.len().u32(), n.cptr_mut(), 0); }
+    }
+    // Whole lines that came in. After the last one of a program that ended, `gone` is true.
+    fn lines(&mut self) -> []string {
+        mut out := []string();
+        if self.gone { return out; }
+        mut n := []u8[0; 4];
+        mut room := []u8[0; 65536];
+        while true {
+            if unsafe { PeekNamedPipe(self.answer, 0, 0, 0, n.cptr_mut(), 0) } == 0 { self.gone = true; break; }
+            if u32_of(&n) == 0 { break; }
+            if unsafe { ReadFile(self.answer, room.cptr_mut(), 65536, n.cptr_mut(), 0) } == 0 { self.gone = true; break; }
+            for i in u32_of(&n).u64() { if room[i] == 10 { out.push(self.half.trim().to_text_lossy()); self.half = []; } else { self.half.push(room[i]); } }
+        }
+        out
+    }
+    fn end(&mut self) {
+        if self.process == 0 { return; }
+        unsafe { _ := TerminateProcess(self.process, 0); }
+        self.shut();
+    }
+    fn shut(&mut self) {
+        if self.process == 0 { return; }
+        unsafe { _ := CloseHandle(self.process); _ := CloseHandle(self.ask); _ := CloseHandle(self.answer); }
+        self.process = 0;
+        self.gone = true;
+    }
+}
+
+// One of the programs that draw: they are told with window messages, only when something changed.
+struct Link { job: string, kid: Kid, h: u64 = 0, sent: [](u32, u64, u64) = [], beat: u64 = 0, clicks: u64 = 0 }
+
+fn window_of(title: &str, id: u32) -> u64 {
+    mut h: u64 = 0;
+    while true {
+        h = unsafe { FindWindowExA(0, h, "Static\0".cstr(), title.cstr()) };
+        if h == 0 { return 0; }
+        mut owner := []u8[0; 4];
+        unsafe { _ := GetWindowThreadProcessId(h, owner.cptr_mut()); }
+        if id == 0 || u32_of(&owner) == id { return h; }
+    }
+    0
+}
+
+impl Link {
+    fn begin(job: &str, exe: &str) -> Link {
+        title := f"Borg {if job.len() > 0 { job } else { "circle" }}\0";
+        for _ in 8 { h := window_of(&title, 0); if h == 0 { break; } unsafe { _ := PostMessageA(h, 0x8005, 0, 0); } host::sleep_ms(20); }      // left over from before a restart
+        Link { job: job.to_string(), kid: launch(f"\"{exe}\" {job}", 1), .. }
+    }
+    fn post(&mut self, m: u32, w: u64, l: u64, always: bool) {
+        if self.h == 0 { return; }
+        for i in self.sent.len() {
+            if self.sent[i].0 != m { continue; }
+            if !always && self.sent[i].1 == w && self.sent[i].2 == l { return; }
+            _ := self.sent.remove(i);
+            break;
+        }
+        self.sent.push((m, w, l));
+        unsafe { _ := PostMessageA(self.h, m, w, l); }
+    }
+    // Is it there? Starts it again when it stopped, at most 4 times a minute.
+    fn ready(&mut self, exe: &str, now: u64) -> bool {
+        _ := self.kid.lines();
+        if self.kid.gone {
+            tries := if now - self.kid.born < 60000 { self.kid.tries + 1 } else { 1 };
+            if tries > 4 { return false; }
+            self.kid.shut();
+            self.kid = launch(f"\"{exe}\" {self.job}", tries);
+            self.h = 0; self.sent = []; self.clicks = 0;
+            return false;
+        }
+        if self.h == 0 { self.h = window_of(f"Borg {if self.job.len() > 0 { self.job.to_string() } else { "circle".to_string() }}\0", self.kid.id); if self.h == 0 { return false; } }
+        if now - self.beat > 5000 { self.beat = now; if self.job.len() > 0 { self.post(0x8009, 0, 0, true); } else { for s in &self.sent { if s.0 == 0x8002 { unsafe { _ := PostMessageA(self.h, 0x8002, s.1, 0); } } } } }
+        true
+    }
+}
+
+struct Job { what: string, kid: Kid, a: string = "".to_string(), b: string = "".to_string(), text: string = "".to_string(), t0: u64 = 0 }
+
+// Sentences out of an answer that is still being written: the first piece after a comma or five words, then sentence by sentence.
+struct Stream { buf: string = "".to_string(), inside: bool = false, pend: string = "".to_string(), first: bool = true }
+impl Stream {
+    fn feed(&mut self, t: &str) -> []string {
+        mut out := []string();
+        self.buf.append(t);
+        while true {
+            if !self.inside {
+                whole := self.buf.bytes().to_vec();
+                k := whole.find(b"<say>") ?? u64::MAX;
+                if k == u64::MAX { self.buf = whole[whole.len() - whole.len().min(5)..].to_text_lossy(); return out; }
+                self.buf = whole[k + 5..].to_text_lossy();
+                self.inside = true;
+            }
+            end := self.buf.find("</say>");
+            b := self.buf.bytes().to_vec();
+            if Some(j) := end { self.pend.append(&b[..j].to_text_lossy()); self.buf = b[j + 6..].to_text_lossy(); self.inside = false; }
+            else { mut keep := if b.len() > 6 { b.len() - 6 } else { 0 }; while keep > 0 && keep < b.len() && (b[keep] & 0xC0) == 0x80 { keep -= 1; } self.pend.append(&b[..keep].to_text_lossy()); self.buf = b[keep..].to_text_lossy(); }
+            while true {
+                p := self.pend.bytes().to_vec();
+                mut cut: u64 = 0;
+                mut words: u64 = 0;
+                for i in p.len() {
+                    if i + 1 >= p.len() { break; }
+                    c := p[i];
+                    stop := c == 46 || c == 33 || c == 63;
+                    space := p[i + 1] == 32 || p[i + 1] == 10;
+                    if space && (stop || (self.first && i >= 12 && (c == 44 || c == 59 || c == 58))) && (!self.first || i >= 12) { cut = i + 1; break; }
+                    if self.first && (c == 32 || c == 10) && p[i + 1] != 32 && p[i + 1] != 10 { words += 1; if words == 5 { mut more := false; for k in i..p.len() { if p[k] == 44 || p[k] == 46 || p[k] == 33 || p[k] == 63 { more = true; } } if !more { cut = i + 1; break; } } }
+                }
+                if cut == 0 { break; }
+                out.push(trimmed(&p[..cut].to_text_lossy()));
+                self.pend = p[cut..].to_text_lossy();
+                self.first = false;
+            }
+            if end.is_none() { return out; }
+            rest := trimmed(&self.pend);
+            if rest.len() > 0 { out.push(rest); self.first = false; }
+            self.pend = "".to_string();
+        }
+        out
+    }
+}
+
+// Another value for one setting; everything else in the file stays letter for letter.
+fn with_setting(raw: &[u8], key: &str, value: &str) -> []u8 {
+    mut depth: u64 = 0;
+    mut i: u64 = 0;
+    mut last: u64 = 0;
+    while i < raw.len() {
+        c := raw[i];
+        if c == 34 {
+            from := i + 1;
+            i += 1;
+            while i < raw.len() && raw[i] != 34 { i += if raw[i] == 92 { 2 } else { 1 }; }
+            if i >= raw.len() { break; }
+            mut k := i + 1;
+            while k < raw.len() && (raw[k] == 32 || raw[k] == 10 || raw[k] == 13 || raw[k] == 9) { k += 1; }
+            if depth == 1 && k < raw.len() && raw[k] == 58 && raw[from..i] == key.bytes()[..] {
+                k += 1;
+                while k < raw.len() && raw[k] == 32 { k += 1; }
+                mut e := k;
+                mut deep: u64 = 0;
+                while e < raw.len() {
+                    if raw[e] == 34 { e += 1; while e < raw.len() && raw[e] != 34 { e += if raw[e] == 92 { 2 } else { 1 }; } }
+                    else if raw[e] == 123 || raw[e] == 91 { deep += 1; }
+                    else if (raw[e] == 125 || raw[e] == 93) && deep > 0 { deep -= 1; }
+                    else if deep == 0 && (raw[e] == 44 || raw[e] == 125 || raw[e] == 10 || raw[e] == 13) { break; }
+                    e += 1;
+                }
+                mut out := raw[..k].to_vec();
+                for v in value.bytes() { out.push(v); }
+                for v in &raw[e.min(raw.len())..] { out.push(v); }
+                return out;
+            }
+        } else if c == 123 || c == 91 { depth += 1; } else if c == 125 || c == 93 { depth = depth.saturating_sub(1); if depth == 0 { last = i; } }
+        i += 1;
+    }
+    mut e := last;
+    while e > 0 && (raw[e - 1] == 32 || raw[e - 1] == 10 || raw[e - 1] == 13) { e -= 1; }
+    mut out := raw[..e].to_vec();
+    more := f"{if e > 0 && raw[e - 1] == 123 { "" } else { "," }}\n \"{key}\": {value}\n}}";
+    for v in more.bytes() { out.push(v); }
+    out
+}
+
+fn wrote(path: &[u8], what: &[u8]) -> bool { match fs::write(path, what) { Ok(_) => true, Err(_) => false } }
+fn swap_in(path: &[u8], what: &[u8]) -> bool {
+    t := f"{path.to_text_lossy()}.{unsafe { GetCurrentProcessId() }}.tmp";
+    if !wrote(t.bytes(), what) { return false; }
+    for _ in 25 { if match fs::rename(t.bytes(), path) { Ok(_) => true, Err(_) => false } { return true; } host::sleep_ms(20); }
+    fs::remove_file(t.bytes()).ignore();
+    false
+}
+
+// A moment (ms since 1970) on his clock: weekday, "21:50".
+fn on_clock(ms: u64) -> (string, string) {
+    ticks := (ms + 11644473600000) * 10000;
+    mut t := []u8();
+    low_bytes(&mut t, ticks, 8);
+    mut l := []u8[0; 8];
+    mut s := []u8[0; 16];
+    unsafe { _ := FileTimeToLocalFileTime(t.cptr(), l.cptr_mut()); _ := FileTimeToSystemTime(l.cptr(), s.cptr_mut()); }
+    two := |v: u8| -> string { if v < 10 { f"0{v}" } else { f"{v}" } };
+    (day_name(s[4].u64()), f"{two(s[8])}:{two(s[10])}")
+}
+fn day_name(i: u64) -> string { all := ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]; all[i % 7].to_string() }
+fn month_name(i: u64) -> string { all := ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]; all[i % 12].to_string() }
+
+fn fresh_id() -> string {
+    mut g := []u8[0; 16];
+    unsafe { _ := CoCreateGuid(g.cptr_mut()); }
+    hex := b"0123456789abcdef";
+    mut o := []u8();
+    for i in 16u64 { if i == 4 || i == 6 || i == 8 || i == 10 { o.push(45); } o.push(hex[(g[i] >> 4).u64()]); o.push(hex[(g[i] & 15).u64()]); }
+    o.to_text_lossy()
+}
+
+// The tools of the engine only take paths that start with "/": C:\Users\... becomes /Users/...
+fn engine_paths(t: &str) -> string {
+    b := t.bytes();
+    mut o := []u8();
+    mut i: u64 = 0;
+    while i < b.len() {
+        letter := (b[i] >= 65 && b[i] <= 90) || (b[i] >= 97 && b[i] <= 122);
+        if letter && (i == 0 || !wordy(b[i - 1].u32())) && i + 2 < b.len() && b[i + 1] == 58 && b[i + 2] == 92 {
+            i += 2;
+            while i < b.len() && !(b[i] <= 32 || b[i] == 34 || b[i] == 39 || b[i] == 60 || b[i] == 62 || b[i] == 124 || b[i] == 42 || b[i] == 63) { o.push(if b[i] == 92 { 47u8 } else { b[i] }); i += 1; }
+            continue;
+        }
+        o.push(b[i]);
+        i += 1;
+    }
+    o.to_text_lossy()
+}
+
+fn list_text(v: &json::Value, key: &str) -> []string {
+    mut out := []string();
+    if Some(x) := v.get(key) { if Some(all) := x.as_array() { for s in all { out.push((s.as_str() ?? "").to_string()); } } }
+    out
+}
+
+struct Core {
+    off: u16, seen: bool, words: Words, mind: Mind = Mind { .. }, c: json::Value, c_raw: []u8, c_next: u64 = 0,
+    state: string = "closed".to_string(), busy: bool = false, bg: bool = false, prev_bg: string = "".to_string(), decoding: bool = false, turn: u64 = 0,
+    // listening
+    ears: Kid, mic: bool = false, level: f64 = 0.0, sound: bool = false, auto: f64 = -1.0, auto_out: bool = false, held: bool = false, dictate: bool = false, dictate_new: bool = false, silent_until: u64 = 0,
+    // speaking
+    mouth: Kid, active: u64 = 0, paused: bool = false, told_hold: bool = false,
+    // the chat
+    watch: Kid, watched: string = "".to_string(), working: bool = false, sid: string = "".to_string(), topic: string = "".to_string(), turns: i64 = 0,
+    jobs: []Job = [], stream: Stream = Stream { .. }, asked: string = "".to_string(), t_start: u64 = 0, last_dur: u64 = 0, last_event: u64 = 0, last_step: string = "".to_string(), told_quiet: f64 = 0.0, first_word: u64 = 0,
+    extra: [](string, string, u64) = [], extra_at: u64 = 0, sent: bool = false, waiting: []string = [], parked: bool = false, fresh_note: string = "".to_string(), last_q: string = "".to_string(), last_says: []string = [], want_answer: bool = false, may_clear: bool = false,
+    ex_user: string = "".to_string(), ex_reply: string = "".to_string(), back_sid: string = "".to_string(), back_topic: string = "".to_string(), to_topic: string = "".to_string(), then: string = "".to_string(),
+    // the window and the circle
+    circle: Link, edge: Link, frost: Link, wind: Link, win: u64 = 0, stage: string = "".to_string(), hiding: bool = false, flying: bool = false, expect: u64 = 0, looked: u64 = 0, first: bool = true, shut: i64 = -1, show_at: u64 = 0, reopen: u64 = 0,
+    ring_on: bool = false, ring_dust: bool = false, ring_alpha: f64 = 1.0, scale: f64 = 1.0, d: i64 = 40, x: i64 = 0, y: i64 = 0, tap_at: u64 = 0, helpers: []u64 = [],
+    // what he sees
+    shown: string = "".to_string(), said: string = "".to_string(), said_n: string = "0".to_string(), notice: string = "".to_string(), notice_at: u64 = 0, acct: string = "".to_string(), usage: string = "".to_string(), lim: string = "".to_string(),
+    show_later: u64 = 0, trash: [](u64, string) = [], meet_end: string = "".to_string(), video_end: string = "".to_string(),
+    accounts: Kid, quit_at: u64 = 0, run: bool = true, restarting: u64 = 0, meet: string = "".to_string(), meet_t: u64 = 0, video: string = "".to_string(), video_t: u64 = 0
+}
+
+fn judged(kind: &str, e: &str) -> json::Value { shown := shows(kind, &(parsed(e.bytes()) ?? json::Value::Null)); parsed(shown.bytes()) ?? json::Value::Null }
+
+impl Core {
+    fn exe(&self) -> string { file("app/bin/borg-lists.exe").to_text_lossy() }
+    fn log(&self, what: &str) {
+        s := stamp();
+        mut t := []u8[0; 16];
+        unsafe { GetLocalTime(t.cptr_mut()); }
+        _ := add(&file("hotkey.log"), &f"{s.bytes()[11..].to_text_lossy()}:{if t[12] < 10 { "0" } else { "" }}{t[12]} {what}\n");
+    }
+    fn on(&self, key: &str) -> bool { yes(&self.c, key) }
+    fn settings(&mut self) { raw := fs::read(&file("config.json")) ?? return; if raw == self.c_raw { return; } if Some(new) := parsed(&raw) { self.c = new; self.c_raw = raw; } }
+    fn save(&mut self, key: &str, value: &str) {
+        for _ in 20 {
+            raw := fs::read(&file("config.json")) ?? []u8();
+            if parsed(&raw).is_none() { host::sleep_ms(20); continue; }
+            new := with_setting(&raw, key, value);
+            if parsed(&new).is_none() { return; }      // never a file nobody can read
+            _ := swap_in(&file("config.json"), &new);
+            break;
+        }
+        self.settings();
+    }
+    fn save_text(&mut self, key: &str, value: &str) { self.save(key, f"\"{escaped(value)}\""); }
+    fn note(&mut self, t: &str) {
+        self.log(&f"HEALTH: {t}");
+        first := if Some(k) := t.find(". ") { t.bytes()[..k].to_text_lossy() } else { t.to_string() };
+        b := first.bytes();
+        self.notice = letters(&(if b.len() > 0 && b[b.len() - 1] == 46 { b[..b.len() - 1].to_text_lossy() } else { first.to_string() }), 63);
+        self.notice_at = host::now_ms();
+        self.tell_window();
+    }
+    fn status(&self, what: &str) { _ := swap_in(&file("context/status.json"), f"{{\n \"main\": {what},\n \"updated\": \"{stamp()}\"\n}}".bytes()); }
+
+    // ---- what he sees
+    fn in_window(&self) -> bool { (self.stage == "small" || self.stage == "big") && !self.hiding }
+    fn fills(&self) -> bool {
+        if self.stage == "big" { return true; }
+        if self.stage != "small" || self.hiding || self.win == 0 { return false; }
+        r := self.frame();
+        (r.2.f64() / self.scale) >= 1000.0
+    }
+    fn frame(&self) -> (i64, i64, i64, i64) {
+        mut r := []u8[0; 16];
+        if self.win == 0 || unsafe { DwmGetWindowAttribute(self.win, 9, r.cptr_mut(), 16) } != 0 { return (0, 0, 0, 0); }
+        n := |i: u64| -> i64 { v := u32_of(&r[i..i + 4]).i64(); if v >= 2147483648 { v - 4294967296 } else { v } };
+        (n(0), n(4), n(8) - n(0), n(12) - n(4))
+    }
+    fn face(&self) -> json::Value { judged("face", f"{{\"state\": \"{self.state}\", \"busy\": {self.busy}, \"decoding\": {self.decoding}, \"bg\": {self.bg}, \"fills\": {self.fills()}}}") }
+    fn tell_window(&mut self) {
+        now := host::now_ms();
+        s := self.last_dur / 1000;
+        mut last := if s > 0 && !self.busy { f"last task {s / 60}:{if s % 60 < 10 { "0" } else { "" }}{s % 60}" } else { "".to_string() };
+        if self.notice.len() > 0 && now - self.notice_at < 90000 { last = self.notice.to_string(); }
+        steps := if Ok(m) := fs::metadata(&file("context/steps.json")) { now_s().saturating_sub(changed(&m)) < 7200 } else { false };
+        code := if self.c.get("show_code").is_some() { self.on("show_code") } else { true };
+        t := f"{{\"mute\": {self.on("mute")}, \"typing\": {self.on("text_only")}, \"code\": {code}, \"talk\": \"{text(&self.face(), "talk")}\", \"usage\": \"{escaped(&last)}\", \"speed\": \"{number(&self.c, "speed_level", 0.0).i64()}\", \"steps\": {steps}, \"acct\": \"{escaped(&self.acct)}\", \"said\": \"{escaped(&self.said)}\", \"said_n\": \"{self.said_n}\", \"sid\": \"{self.sid}\"}}";
+        if t != self.shown { _ := swap_in(&file("context/ui_state.json"), t.bytes()); self.shown = t; }
+    }
+    fn set(&mut self, want: &str) {
+        if !yes(&judged("set", f"{{\"state\": \"{self.state}\", \"want\": \"{want}\", \"busy\": {self.busy}, \"bg\": {self.bg}}}"), "took") { return; }
+        prev := self.state.to_string();
+        self.state = want.to_string();
+        if want == "closed" { self.ring_on = false; self.ring_dust = true; }
+        else if self.in_window() {}
+        else if prev == "closed" && !self.ring_on { self.ring_alpha = 1.0; self.ring_on = true; self.ring_dust = true; }
+        else if !self.ring_on || self.ring_alpha < 1.0 { self.ring_alpha = 1.0; self.ring_on = true; self.ring_dust = false; }
+        self.tell_window();
+    }
+    fn rest(&mut self) { if self.state == "thinking" { { to := if self.active > 0 { "speaking" } else { "ready" }; self.set(to); } } }
+
+    // ---- speaking
+    fn speak(&mut self, t: &str) {
+        if trimmed(t).len() == 0 || self.on("mute") { return; }
+        self.active += 1;
+        self.mouth.say(&f"{{\"do\": \"say\", \"text\": \"{escaped(t)}\"}}");
+    }
+    fn quiet(&mut self) { self.active = 0; self.paused = false; self.mouth.say("{\"do\": \"stop\"}"); }
+    fn stop_voice(&mut self) { self.quiet(); if self.state == "speaking" { { to := if self.busy { "thinking" } else { "ready" }; self.set(to); } } }
+    fn pause(&mut self) { self.paused = !self.paused; self.mouth.say(&f"{{\"do\": \"pause\", \"on\": {self.paused}}}"); }
+    fn pace(&self) -> f64 { l := number(&self.c, "speed_level", 0.0).i64(); base := number(&self.c, "kokoro_base_speed", 1.0); base * (if l <= -3 { 0.7 } else if l == -2 { 0.8 } else if l == -1 { 0.9 } else if l == 0 { 1.0 } else if l == 1 { 1.15 } else if l == 2 { 1.3 } else { 1.5 }) }
+    fn speed(&mut self, up: bool) {
+        l := (number(&self.c, "speed_level", 0.0).i64() + (if up { 1i64 } else { -1i64 })).max(-3).min(3);
+        self.save("speed_level", &f"{l}");
+        self.mouth.say(&f"{{\"do\": \"speed\", \"v\": {tenth(self.pace())}}}");
+        self.tell_window();
+    }
+    fn mouth_says(&mut self) {
+        for l in self.mouth.lines() {
+            Some(e) := parsed(l.bytes()) else { continue; };
+            k := text(&e, "k");
+            if k == "speaking" || k == "spoken" {
+                if k == "spoken" { self.active = 0; }
+                to := text(&judged("voice", f"{{\"state\": \"{self.state}\", \"said\": \"{k}\", \"busy\": {self.busy}}}"), "to");
+                if to.len() > 0 { self.set(&to); if k == "spoken" { self.maybe_listen(); } }
+            } else if k == "done" { self.active = self.active.saturating_sub(1); }
+            else if k == "french" {
+                f := file(&f"context/run/french_{number(&e, "seq", 0.0).i64()}.wav").to_text_lossy();
+                self.jobs.push(Job { what: "french".to_string(), kid: launch(f"\"{file(".venv/Scripts/python.exe").to_text_lossy()}\" \"{file("french.py").to_text_lossy()}\" \"{f}\" \"{quoted_arg(&text(&e, "text"))}\"", 0), a: f"{number(&e, "seq", 0.0).i64()}", b: f, t0: host::now_ms(), .. });
+            } else { self.log(&f"Grail speaker: {text(&e, "v")}{text(&e, "why")}"); }
+        }
+        if self.mouth.gone && self.mouth.tries < 5 && host::now_ms() - self.mouth.born > 1000 { tries := self.mouth.tries + 1; self.mouth.shut(); self.active = 0; self.start_mouth(tries); }
+        if self.mic != self.told_hold { self.told_hold = self.mic; self.mouth.say(&f"{{\"do\": \"hold\", \"on\": {self.mic}}}"); }
+    }
+    fn start_mouth(&mut self, tries: u64) {
+        mut info := []u8[0; 48];
+        unsafe { GetSystemInfo(info.cptr_mut()); }
+        threads := (u32_of(&info[32..36]) / 2).max(2);
+        self.mouth = launch(f"\"{file("app/bin/borg-voice.exe").to_text_lossy()}\" speak \"{file("app/voice").to_text_lossy()}\" \"{file("voices").to_text_lossy()}\" {threads}", tries);
+        voice := text(&self.c, "kokoro_voice");
+        self.mouth.say(&f"{{\"do\": \"voice\", \"v\": \"{if voice.len() > 0 { voice } else { "bm_lewis".to_string() }}\"}}");
+        self.mouth.say(&f"{{\"do\": \"speed\", \"v\": {tenth(self.pace())}}}");
+        if self.off > 0 { self.mouth.say("{\"do\": \"gain\", \"v\": 0}"); }
+        self.log("Grail speaker started");
+    }
+
+    // ---- listening
+    fn maybe_listen(&mut self) {
+        if !self.want_answer || !yes(&judged("after", f"{{\"state\": \"{self.state}\", \"want\": true, \"busy\": {self.busy}, \"talking\": {self.active > 0}}}"), "listen") { return; }
+        self.want_answer = false;
+        self.listen(false, "auto: reply ended with a question");
+        self.auto_out = true;
+    }
+    fn listen(&mut self, force: bool, why: &str) {
+        self.want_answer = false;
+        if !force { self.dictate = false; }
+        if self.on("text_only") && !force { self.log("type only: mic stays off"); if self.state != "thinking" { self.set("ready"); } self.show_at = host::now_ms(); return; }
+        self.auto = seconds();
+        self.auto_out = false;
+        self.level = 0.0;
+        self.sound = false;
+        self.mic = true;
+        mic := text(&self.c, "mic");
+        self.ears.say(&f"start {if mic.len() > 0 { mic } else { "microphones".to_string() }}");
+        self.log(&f"mic open | opened by: {why}");
+        self.set("listening");
+        if !self.dictate { self.jobs.push(Job { what: "context".to_string(), kid: launch(f"\"{self.exe()}\" context", 0), t0: host::now_ms(), .. }); }
+    }
+    fn finish(&mut self) {
+        if !self.mic { return; }
+        self.mic = false;
+        self.auto = -1.0;
+        self.decoding = true;
+        self.silent_until = host::now_ms() + 900;
+        s := stamp();
+        b := s.bytes();
+        dir := file("context/stt_samples");
+        fs::create_dir_all(&dir).ignore();
+        self.ears.say(&f"stop {dir.to_text_lossy()}/{b[11..13].to_text_lossy()}{b[14..16].to_text_lossy()}{host::now_ms() % 60000}_x.wav");
+        self.set("thinking");
+    }
+    fn cancel_mic(&mut self) { if self.mic { self.mic = false; self.ears.say("cancel"); } self.auto = -1.0; }
+    fn mic_button(&mut self) {
+        if self.state == "listening" { self.finish(); }
+        else if self.decoding { self.note("One moment, I'm still writing down what you just said. Then press again."); }
+        else { self.stop_voice(); self.listen(false, &f"mic button (state {self.state})"); }
+    }
+    fn dictation(&mut self) {
+        self.dictate_new = true;
+        if self.state == "listening" { if self.dictate { self.finish(); } else { self.dictate = true; } return; }
+        self.dictate = true;
+        self.quiet();
+        self.listen(true, "dictation");
+    }
+    fn ears_say(&mut self) {
+        for l in self.ears.lines() {
+            Some(e) := parsed(l.bytes()) else { continue; };
+            k := text(&e, "k");
+            if k == "level" { if self.mic { self.level = number(&e, "v", 0.0); self.sound = true; } }
+            else if k == "on" { self.log(&f"mic: {text(&e, "name")}"); }
+            else if k == "saved" {
+                f := newest_sample();
+                if number(&e, "n", 0.0) > 8000.0 && f.len() > 0 { self.jobs.push(Job { what: "hear".to_string(), kid: launch(f"\"{self.exe()}\" hear \"{f}\"", 0), b: f"{self.turn}", t0: host::now_ms(), .. }); } else { self.heard("", self.turn); }
+            } else if k == "failed" { self.log(&f"mic failed: {text(&e, "why")}"); self.mic = false; self.auto = -1.0; self.decoding = false; self.note("I can't reach the microphone."); self.set("ready"); }
+        }
+        if self.ears.gone && self.ears.tries < 5 && host::now_ms() - self.ears.born > 1000 { tries := self.ears.tries + 1; self.ears.shut(); self.ears = launch(f"\"{self.exe()}\" ears", tries); if self.mic { self.mic = false; self.set("ready"); } }
+    }
+    fn heard(&mut self, t: &str, turn: u64) {
+        self.decoding = false;
+        self.log(&f"heard: {t}");
+        if turn != self.turn { return; }
+        if self.dictate {
+            self.dictate = false;
+            self.dictate_new = false;
+            _ := swap_in(&file("context/dictation.txt"), t.bytes());
+            { to := if self.busy { "thinking" } else { "ready" }; self.set(to); }
+            return;
+        }
+        if trimmed(t).len() == 0 { self.then = "quiet".to_string(); return; }      // red to purple first, then silver
+        if !self.busy { self.said = t.to_string(); self.said_n = f"{now_s()}.{host::now_ms() % 1000}"; self.tell_window(); }
+        self.ask(t);
+    }
+
+    // ---- the key and the buttons
+    fn key(&mut self, what: &str) {
+        self.settings();
+        self.log(&f"Copilot key {what}, state {self.state}");
+        self.held = what == "down";
+        open := self.stage == "small" || self.stage == "big";
+        e := parsed(f"{{\"t\": {fine(seconds())}, \"state\": \"{self.state}\", \"open\": {open}}}".bytes()) ?? return;
+        todo := if what == "down" { self.mind.press(&e, &self.c) } else { self.mind.release(&e) };
+        for x in &todo {
+            if x == "hide" { self.show_at = 0; self.hide(); }
+            else if x == "close" { self.log("double press: everything away"); self.put_away(); }
+            else if x == "show" { self.show_at = host::now_ms() + 700; }
+            else if x == "ready" { self.set("ready"); }
+            else if x == "quiet" { self.stop_voice(); }
+            else if x == "listen" { self.listen(false, &f"Copilot key (state {self.state})"); }
+            else if x == "finish" { self.finish(); }
+        }
+    }
+    fn put_away(&mut self) { self.turn += 1; self.cancel_mic(); self.quiet(); self.set("closed"); }
+    fn mute(&mut self) { m := !self.on("mute"); self.save("mute", if m { "true" } else { "false" }); if m { self.stop_voice(); } self.tell_window(); }
+    fn type_only(&mut self, on: bool) { self.save("text_only", if on { "true" } else { "false" }); self.log(&f"type only: {on}"); if on && self.state == "listening" { self.cancel_mic(); self.set("ready"); } self.tell_window(); }
+    fn button(&mut self, raw: &[u8]) {
+        Some(m) := parsed(raw) else { return; };
+        self.settings();
+        cmd := text(&m, "cmd");
+        id := text(&m, "id");
+        if cmd == "open" { self.set("ready"); }
+        else if cmd == "close" { self.hide(); }
+        else if cmd == "say" { self.speak(&letters(&text(&m, "text"), 200)); }
+        else if cmd == "tool" {
+            self.log(&f"window button: {id} state {self.state}");
+            if id == "sphere" { self.set("ready"); }
+            else if id == "dictate" { self.dictation(); }
+            else if id == "mute" { self.mute(); }
+            else if id == "typeonly" { self.type_only(!self.on("text_only")); }
+            else if id == "slash" { t := text(&m, "text"); if t.starts_with("/") { self.command(&t); } }
+            else if id == "restart" { _ := swap_in(&file("context/restart_request.json"), f"{{\"t\": \"{stamp()}\", \"quick\": false}}".bytes()); }
+            else if id == "slower" || id == "faster" { self.speed(id == "faster"); }
+            else if id == "talk" { if self.state == "speaking" || self.active > 0 { self.stop_voice(); } else { self.mic_button(); } }
+            else if id == "code" { was := if self.c.get("show_code").is_some() { self.on("show_code") } else { true }; self.save("show_code", if was { "false" } else { "true" }); self.tell_window(); }
+            else if id == "meeting" { self.meeting(); }
+            else if id == "record" { self.recorder(); }
+        }
+    }
+    fn command(&mut self, t: &str) {
+        d := parsed(self.words.slash(t).bytes()) ?? return;
+        mut x := text(&d, "text");
+        if x != t { self.log(&f"slash: {letters(t, 40)} -> {letters(&x, 80)}"); }
+        rest := if Some(k) := x.find(" ") { trimmed(&x.bytes()[k..].to_text_lossy()) } else { "".to_string() };
+        if x.starts_with("__again__") {
+            if self.last_says.len() == 0 { self.note("Nothing to repeat yet."); return; }
+            self.quiet();
+            says := mem::replace(&mut self.last_says, []string());
+            for s in &says { self.speak(s); }
+            self.last_says = says;
+            if self.on("mute") { self.note("Saying it again, but my voice is muted. Use /unmute"); }
+            return;
+        }
+        if x.starts_with("__quit__") {
+            if self.busy && host::now_ms() - self.quit_at > 10000 { self.quit_at = host::now_ms(); self.note("I'm still working. Type /quit again to quit anyway."); return; }
+            self.log("QUIT requested: slash"); self.run = false; return;
+        }
+        if x.starts_with("__doctor__") {
+            if rest.len() == 0 { self.doctor(); return; }
+            x = f"Doctor (read skills\\doctor\\SKILL.md first): {rest}";
+        } else if x.starts_with("__retry__") {
+            if self.last_q.len() == 0 { self.note("Nothing to retry yet."); return; }
+            x = f"Retry: I didn't like your last answer. Think again and give a better, different one{if rest.len() > 0 { f" ({rest})" } else { "".to_string() }}. My message was: {self.last_q}";
+        }
+        if self.state == "closed" { self.set("ready"); }
+        self.ask(&x);
+    }
+    fn doctor(&mut self) {
+        mut bad := "".to_string();
+        if self.sid.len() == 0 { bad = "The Borg chat is not connected yet.".to_string(); }
+        else if self.ears.gone || self.mouth.gone { bad = "A part of the voice has stopped. Restart Borg.".to_string(); }
+        t := if bad.len() > 0 { f"Problem: {bad}" } else { "All good.".to_string() };
+        self.note(&f"{t} {self.usage}");
+        self.speak(&t);
+    }
+
+    // ---- asking
+    fn local(&mut self, h: &json::Value) {
+        k := text(h, "do");
+        arg := text(h, "arg");
+        self.log(&f"local cmd: {k}");
+        keys := |code: u8, n: u64| { for _ in n { unsafe { keybd_event(code, 0, 0, 0); keybd_event(code, 0, 2, 0); } } };
+        mut say := "".to_string();
+        if k == "time" { mut s := []u8[0; 16]; unsafe { GetLocalTime(s.cptr_mut()); } say = f"It's {stamp().bytes()[11..].to_text_lossy()}, {day_name(s[4].u64())} {if s[6] < 10 { "0" } else { "" }}{s[6]} {month_name((s[2] - 1).u64())}."; }
+        else if k == "usage" { say = if self.usage.len() > 0 { f"Usage: {self.usage}." } else { "I couldn't read the usage right now.".to_string() }; }
+        else if k == "mute" || k == "unmute" { if self.on("mute") != (k == "mute") { self.mute(); } say = if k == "mute" { "Muted. Say unmute to hear me again.".to_string() } else { "Voice is back on.".to_string() }; }
+        else if k == "volup" { keys(0xAF, 5); say = "Volume up.".to_string(); }
+        else if k == "voldown" { keys(0xAE, 5); say = "Volume down.".to_string(); }
+        else if k == "volset" { mut n: u64 = 0; for c in arg.bytes() { if c >= 48 && c <= 57 { n = n * 10 + (c - 48).u64(); } } n = n.min(100); keys(0xAE, 50); keys(0xAF, n / 2); say = f"Volume set to {n} percent."; }
+        else if k == "open" {
+            unsafe { _ := ShellExecuteA(0, "open\0".cstr(), f"{arg}\0".cstr(), 0, 0, 1); }
+            mut from: u64 = 0;
+            b := arg.bytes();
+            for i in b.len() { if b[i] == 92 || b[i] == 47 { from = i + 1; } }
+            say = f"Opening {b[from..b.len() - 4].to_text_lossy()}.";
+        }
+        self.note(&say);
+        self.set("ready");
+        if k != "mute" { self.speak(&say); }
+    }
+    fn ask(&mut self, t: &str) {
+        if self.restarting > 0 { self.waiting.push(t.to_string()); self.park(); return; }
+        h := parsed(self.words.heard(t).bytes()) ?? return;
+        what := text(&h, "do");
+        rest := text(&h, "rest");
+        if what == "type" || what == "voice" { self.type_only(what == "type"); self.set("ready"); return; }
+        if what == "ui" { self.log("open-ui"); self.set("ready"); self.show_at = host::now_ms(); return; }
+        if what == "account" {
+            _ := swap_in(&file("context/account_manual.txt"), f"{now_s() + 1800}".bytes());
+            self.jobs.push(Job { what: "account".to_string(), kid: launch(f"\"{(process::var("LOCALAPPDATA") ?? []u8()).to_text_lossy()}\\Borg\\bin\\borg.exe\" accounts use claude {text(&h, "arg")}", 0), a: text(&h, "arg"), t0: host::now_ms(), .. });
+            return;
+        }
+        if what == "hello" { self.set("ready"); self.speak("Borg here. What can I do for you?"); return; }
+        if what != "ask" { self.local(&h); return; }
+        clear := self.may_clear;
+        self.may_clear = false;
+        if self.then.len() > 0 && self.then != "quiet" { self.waiting.push(t.to_string()); self.log("held during switch"); return; }
+        if yes(&h, "save") || yes(&h, "clear") || (clear && yes(&h, "yes")) {
+            if self.busy { self.waiting.push(t.to_string()); return; }
+            self.busy = true; self.t_start = host::now_ms(); self.set("thinking");
+            { to := if yes(&h, "save") { "Okay. Saving my notes, then starting fresh." } else { "Okay, clearing." }; self.speak(to); }
+            self.then = "fresh".to_string();
+            if yes(&h, "save") { self.send("quiet", "[Fresh start requested by the user.] Before this conversation is cleared, update the memory files in context\\memory\\ (create them if missing): append to log.md a dated entry of 3-8 short lines (what we did, decisions, results); rewrite todo.md with the open tasks/ideas; update profile.md only with new lasting preferences. Be concise. Reply only: <say>Notes saved.</say>"); }
+            else { self.new_chat(); }
+            return;
+        }
+        if self.busy {      // straight into the running answer
+            self.extra.push((t.to_string(), rest.to_string(), 0u64));
+            self.set("thinking");
+            return;
+        }
+        if yes(&h, "back") && self.back_sid.len() > 0 {
+            (s, p) := (self.back_sid.to_string(), self.back_topic.to_string());
+            self.back_sid = self.sid.to_string(); self.back_topic = self.topic.to_string();
+            self.now_chat(&s, &p, self.turns);
+            say := f"Back to the previous chat ({p}).";
+            self.set("ready"); self.note(&say); self.speak(&say);
+            return;
+        }
+        g := parsed(self.words.gate(&rest, &self.topic, &(fs::read(&file("context/projects/topics.json")) ?? []u8())).bytes()) ?? json::Value::Null;
+        self.busy = true;
+        self.t_start = host::now_ms();
+        self.set("thinking");
+        self.asked = t.to_string();
+        if text(&g, "way") == "switch" {
+            to := text(&g, "tag");
+            self.log(&f"SWITCH {self.topic} -> {to}");
+            self.speak(&f"Switching to {to}.");
+            self.switch(&to, "ask");
+            return;
+        }
+        self.question(&rest);
+    }
+    // What he says while Borg works goes into the running answer, once the engine has the question; 12 tries, else it is asked after.
+    fn add_words(&mut self) {
+        if self.extra.len() == 0 || !self.sent || host::now_ms() < self.extra_at { return; }
+        for j in &self.jobs { if j.what == "steer" { return; } }
+        (said, rest, n) := self.extra.remove(0);
+        if !self.busy || n >= 12 { self.log("steer failed, held"); self.waiting.push(said); if !self.busy { self.free(); } return; }
+        f := self.paper(&f"[{self.now_tag()}. Voice (Borg mode), said while you are working: answer it in your next update, then carry on. Follow BORG_VOICE.md: speak inside <say>...</say>.]\n{rest}");
+        self.jobs.push(Job { what: "steer".to_string(), kid: launch(f"\"{self.exe()}\" steer {self.sid} {fresh_id()} \"{f}\"", 0), a: said, b: f, text: rest, t0: n, .. });
+    }
+    fn question(&mut self, rest: &str) {
+        if !rest.starts_with("Retry: ") { self.last_q = rest.to_string(); }
+        self.status(&f"{{\n  \"state\": \"busy\",\n  \"since\": \"{stamp().bytes()[11..].to_text_lossy()}\",\n  \"question\": \"{escaped(&letters(rest, 200))}\"\n }}");
+        slang := if (host::now_ms() / 7 % 100).f64() < number(&self.c, "slang_chance", 0.15) * 100.0 { " Slang roll: YES - one Borg-word or Cyberpunk word allowed if the vibe fits (never when he's stressed or something is broken). End with [[TOPIC: name]]." } else { " Slang roll: no - talk normally (greetings still get Borg wordplay). End with [[TOPIC: name]]." };
+        note := mem::replace(&mut self.fresh_note, "".to_string());
+        p := f"{if note.len() > 0 { f"{note}\n\n" } else { "".to_string() }}[{self.now_tag()}. Voice (Borg mode). Context: context\\latest.json + context\\latest.png. Follow BORG_VOICE.md: speak inside <say>…</say>, start with a short <say> right away.{slang}{skills(rest)}]\n{rest}";
+        self.stream = Stream { .. };
+        self.first_word = 0;
+        self.send("turn", &p);
+    }
+    fn now_tag(&self) -> string {
+        mut s := []u8[0; 16];
+        unsafe { GetLocalTime(s.cptr_mut()); }
+        f"Now: {day_name(s[4].u64())} {stamp()}{if self.usage.len() > 0 { f" (usage, his clock: {self.usage})" } else { "".to_string() }}. Answer ONLY this newest message; older messages are history"
+    }
+    fn paper(&self, t: &str) -> string {
+        fs::create_dir_all(&file("context/run")).ignore();
+        f := file(&f"context/run/ask_{fresh_id()}.txt").to_text_lossy();
+        fs::write(f.bytes(), t.bytes()).ignore();
+        f
+    }
+    // what: "turn" his question, "quiet" one of the app itself.
+    fn send(&mut self, what: &str, t: &str) {
+        f := self.paper(&f"{engine_paths(t)}\n(Tool paths on this Borg must start with / like /Users/User/Borg; C:\\ paths fail.)");
+        self.sent = false;
+        self.last_event = host::now_ms();
+        self.last_step = "".to_string();
+        self.told_quiet = 0.0;
+        self.jobs.push(Job { what: what.to_string(), kid: launch(f"\"{self.exe()}\" ask {self.sid} {fresh_id()} \"{f}\"", 0), a: f"{self.turn}", b: f, t0: host::now_ms(), .. });
+    }
+    fn switch(&mut self, to: &str, after: &str) {
+        e := parsed(f"{{\"old\": \"{escaped(&(if self.topic.len() > 0 { self.topic.to_string() } else { "general".to_string() }))}\", \"new\": \"{escaped(to)}\", \"user\": \"{escaped(&self.ex_user)}\", \"reply\": \"{escaped(&self.ex_reply)}\", \"rules\": \"BORG_VOICE.md\"}}".bytes()) ?? return;
+        h := parsed(handover(&e).bytes()) ?? return;
+        self.fresh_note = text(&h, "note");
+        self.to_topic = to.to_string();
+        self.then = if after == "ask" { "switch and ask".to_string() } else { "switch".to_string() };
+        self.busy = true;
+        self.set("thinking");
+        self.send("quiet", &text(&h, "file"));
+    }
+    fn new_chat(&mut self) { self.open_chat("-"); }
+    fn open_chat(&mut self, sid: &str) {
+        model := text(&self.c, "model");
+        effort := text(&self.c, "effort");
+        self.jobs.push(Job { what: "chat".to_string(), kid: launch(f"\"{self.exe()}\" chat {sid} /Users/User/Borg {if model.len() > 0 { model } else { "claude-opus-5-6".to_string() }} {if effort.len() > 0 { effort } else { "medium".to_string() }}", 0), a: sid.to_string(), t0: host::now_ms(), .. });
+    }
+    fn now_chat(&mut self, sid: &str, topic: &str, turns: i64) {
+        self.sid = sid.to_string(); self.topic = topic.to_string(); self.turns = turns;
+        self.save_text("borg_session", sid);
+        self.save_text("chat_sid", sid);
+        self.save_text("chat_topic", topic);
+        self.save("chat_turns", &f"{turns}");
+        self.watched = "".to_string();
+        self.tell_window();
+    }
+    fn free(&mut self) {
+        self.busy = false;
+        self.last_dur = host::now_ms() - self.t_start;
+        self.status(&f"{{\n  \"state\": \"idle\",\n  \"last_done\": \"{stamp().bytes()[11..].to_text_lossy()}\",\n  \"last_question\": \"{escaped(&letters(&self.last_q, 200))}\"\n }}");
+        self.rest();
+        self.maybe_listen();
+        self.tell_window();
+        if self.waiting.len() > 0 && self.then.len() == 0 { mut all := "".to_string(); for w in &self.waiting { if all.len() > 0 { all.append(" "); } all.append(w); } self.waiting = []; self.log("sending held message"); self.ask(&all); }
+    }
+    fn answered(&mut self, reply: &str, mine: bool) {
+        a := parsed(answer(reply).bytes()) ?? return;
+        says := list_text(&a, "says");
+        shown := text(&a, "shown");
+        clear := mine && yes(&a, "clear");
+        self.log(&f"borg replied: {letters(&one_line(reply), 1500)}");
+        mut topic := topic_name(&text(&a, "topic"));
+        if topic.len() == 0 { topic = if self.topic.len() > 0 { topic_name(&self.topic) } else { "general".to_string() }; }
+        saves := list_text(&a, "saves");
+        e := parsed(f"{{\"saves\": {listed(&saves)}, \"mode\": \"borg\", \"name\": \"Borg\", \"user\": \"{escaped(&self.asked)}\", \"shown\": \"{escaped(&shown)}\", \"topic\": \"{if mine { escaped(&topic) } else { "".to_string() }}\"}}".bytes());
+        if Some(v) := e { _ := keep(&v); }
+        if !mine { return; }
+        self.want_answer = false;
+        if !clear { for s in &says { b := trimmed(s); if b.ends_with("?") { self.want_answer = true; } } }
+        if says.len() > 0 {
+            last := small(&says[says.len() - 1]);
+            self.may_clear = !clear && last.find("clear").is_some() && (last.find("chat").is_some() || last.find("conversation").is_some()) && last.find("?").is_some();
+        } else if trimmed(&shown).len() > 0 { mut n: u64 = 0; for l in sentences(&shown) { if n < 2 { self.speak(&l); } n += 1; } }
+        self.last_says = says;
+        self.ex_user = self.asked.to_string();
+        self.ex_reply = shown;
+        self.turns += 1;
+        old := topic_name(&self.topic);
+        if clear { self.then = "fresh".to_string(); self.new_chat(); return; }
+        if old.len() > 0 && old != topic { self.switch(&topic, ""); return; }
+        s := self.sid.to_string();
+        n := self.turns;
+        self.now_chat(&s, &topic, n);
+        self.free();
+    }
+    fn job_done(&mut self, mut j: Job, end: string, why: string) {
+        j.kid.shut();
+        if j.what == "turn" || j.what == "quiet" || j.what == "steer" { fs::remove_file(j.b.bytes()).ignore(); }
+        mine := j.a == f"{self.turn}";
+        if j.what == "turn" {
+            if end == "end" { self.answered(&j.text, mine); if !mine { self.free(); } return; }
+            self.log(&f"ask failed: {end} {why}");
+            self.then = "".to_string();
+            self.jobs.push(Job { what: "net".to_string(), kid: launch(f"\"{self.exe()}\" net", 0), t0: host::now_ms(), .. });
+            self.free();
+        } else if j.what == "quiet" {
+            if self.then.starts_with("switch") || self.then == "fresh" { self.new_chat(); } else { self.free(); }
+        } else if j.what == "chat" {
+            sid := j.text;
+            if sid.len() == 0 {
+                self.log(&f"no chat: {why}");
+                self.then = "".to_string();
+                if self.sid.len() == 0 { self.show_later = host::now_ms() + 3000; } else { self.note("I couldn't open a new chat."); self.free(); }
+                return;
+            }
+            if self.sid.len() == 0 {      // the start of the app
+                topic := text(&self.c, "chat_topic");
+                known := text(&self.c, "chat_sid") == sid;
+                self.log(&f"borg session {sid}");
+                n := number(&self.c, "chat_turns", 0.0).i64();
+                self.now_chat(&sid, &topic, if known { n } else { 0 });
+                if !known { self.fresh_note = "Read C:\\Users\\User\\Borg\\BORG_VOICE.md now and follow it from now on.".to_string(); }
+                return;
+            }
+            then := mem::replace(&mut self.then, "".to_string());
+            self.log(&f"{then}: session {self.sid} -> {sid}");
+            self.back_sid = self.sid.to_string();
+            self.back_topic = self.topic.to_string();
+            _ := add(&file("context/borg_transcript.md"), &f"\n\n---\n# {if then == "fresh" { "Fresh start".to_string() } else { f"New topic {self.to_topic}" }} {stamp()} (session {sid})\n");
+            if then == "fresh" {
+                t := self.topic.to_string();
+                self.now_chat(&sid, &t, 0);
+                self.fresh_note = "Read C:\\Users\\User\\Borg\\BORG_VOICE.md now and follow it from now on. Do NOT read the memory files (context\\memory\\profile.md, log.md, todo.md) now - open them only when a question needs them.".to_string();
+                self.note("Fresh chat. Important things were already saved as we went.");
+                self.speak("Fresh chat. Important things were already saved as we went.");
+                self.free();
+                return;
+            }
+            t := self.to_topic.to_string();
+            self.now_chat(&sid, &t, 0);
+            if then == "switch and ask" { q := parsed(self.words.heard(&self.asked).bytes()) ?? return; self.question(&text(&q, "rest")); } else { self.free(); }
+        } else if j.what == "hear" { n := number(&(parsed(f"{{\"n\": {j.b}}}".bytes()) ?? json::Value::Null), "n", 0.0).u64(); if why.len() > 0 { self.note(&f"I couldn't understand the recording: {why}"); } self.heard(&j.text, n); }
+        else if j.what == "steer" { if end == "sent" { self.log("said while working -> into the same chat"); } else { self.extra.push((j.a, j.text, j.t0 + 1)); self.extra_at = host::now_ms() + 1000; } }
+        else if j.what == "french" { self.mouth.say(&f"{{\"do\": \"got\", \"seq\": {j.a}, \"file\": \"{if fs::exists(j.b.bytes()) { escaped(&j.b) } else { "".to_string() }}\"}}"); self.trash.push((host::now_ms() + 5000, j.b)); }
+        else if j.what == "account" { n := if j.a == "default" { "1" } else { "2" }; fs::remove_file(&file("context/accounts.json")).ignore(); say := f"Switched to Cyberchrome {n}."; self.note(&say); self.speak(&say); self.set("ready"); }
+        else if j.what == "net" {
+            if j.text == "ok" { self.note("Something went wrong with that question. Please ask me again."); self.speak("Sorry, that went wrong. Please ask me again."); }
+            else { self.note("The internet connection is down. I can't reach Claude."); self.speak("No internet right now, so I can't think. Call notes, screen recording and dictation still work."); }
+        }
+    }
+    fn work(&mut self) {
+        mut k: u64 = 0;
+        while k < self.jobs.len() {
+            mut end := "".to_string();
+            mut why := "".to_string();
+            mut say := []string();
+            lines := self.jobs[k].kid.lines();
+            talk := self.jobs[k].what == "turn" && self.jobs[k].a == f"{self.turn}";
+            asks := self.jobs[k].what == "turn" || self.jobs[k].what == "quiet";
+            for l in &lines {
+                Some(e) := parsed(l.bytes()) else { continue; };
+                kind := text(&e, "k");
+                if asks { self.last_event = host::now_ms(); }
+                if kind == "text" {
+                    t := text(&e, "v");
+                    if self.first_word == 0 { self.first_word = host::now_ms(); }
+                    piece := if self.jobs[k].text.len() > 0 { f"\n\n{t}" } else { t };
+                    self.jobs[k].text.append(&piece);
+                    if talk { for s in self.stream.feed(&piece) { say.push(s); } }
+                } else if kind == "tool" { self.last_step = text(&e, "name"); }
+                else if kind == "before" { self.last_step = "finishing the previous job".to_string(); }
+                else if kind == "words" { self.jobs[k].text = text(&e, "v"); end = kind; }
+                else if kind == "chat" { self.jobs[k].text = text(&e, "sid"); end = kind; }
+                else if kind == "net" { self.jobs[k].text = text(&e, "v"); end = kind; }
+                else if kind == "sent" { if asks { self.sent = true; } else { end = kind; } }
+                else if kind == "end" || kind == "silent" || kind == "failed" { end = kind; why = text(&e, "why"); }
+            }
+            for s in &say { self.speak(s); }
+            if self.jobs[k].kid.gone { j := self.jobs.remove(k); self.job_done(j, if end.len() > 0 { end } else { "stopped".to_string() }, why); continue; }
+            k += 1;
+        }
+    }
+
+    // ---- the window and the circle
+    fn hide(&mut self) { self.show_at = 0; self.wind.post(0x800C, 2, 0, true); if self.stage == "small" || self.stage == "big" { self.hiding = true; } }
+    fn show(&mut self) {
+        self.show_at = 0;
+        self.wind.post(0x800C, 1, 0, true);
+        self.first = false;
+        seen := file("context/run/window_chat.txt");
+        old := trimmed(&(fs::read(&seen) ?? []u8()).to_text_lossy());
+        self.find_window(true);
+        if self.sid.len() > 0 { fs::write(&seen, self.sid.bytes()).ignore(); }
+        if self.win != 0 && (old == self.sid || old.len() == 0) {
+            unsafe { if IsIconic(self.win) != 0 { _ := ShowWindow(self.win, 9); } _ := SetForegroundWindow(self.win); }
+            return;
+        }
+        self.expect = host::now_ms() + 15000;
+        if self.win != 0 { unsafe { _ := PostMessageA(self.win, 0x10, 0, 0); } self.reopen = host::now_ms() + 3000; return; }
+        self.open_window();
+    }
+    fn open_window(&mut self) {
+        self.reopen = 0;
+        f := file("context/run/window_open.json").to_text_lossy();
+        fs::write(f.bytes(), f"{{\"reading\": true, \"active\": \"{self.sid}\", \"root\": \"{self.sid}\", \"fresh\": true}}".bytes()).ignore();
+        unsafe { _ := SetEnvironmentVariableA("BORG_UI_UNSEEN\0".cstr(), "1\0".cstr()); _ := SetEnvironmentVariableA("BORG_UI_RESTORE\0".cstr(), f"{f}\0".cstr()); }
+        apart(f"\"{file("app/bin/borg-ui.exe").to_text_lossy()}\"", &file("app/bin").to_text_lossy());
+        self.log("new app: opened");
+    }
+    fn find_window(&mut self, always: bool) {
+        now := host::now_ms();
+        if self.win != 0 && unsafe { IsWindow(self.win) != 0 && IsWindowVisible(self.win) != 0 } { return; }
+        if !always && now > self.expect && now - self.looked < 3000 { return; }
+        self.looked = now;
+        self.win = 0;
+        want := small(&file("app/bin/borg-ui.exe").to_text_lossy());
+        mut h := unsafe { GetTopWindow(0) };
+        while h != 0 {
+            if unsafe { IsWindowVisible(h) } != 0 {
+                mut id := []u8[0; 4];
+                unsafe { _ := GetWindowThreadProcessId(h, id.cptr_mut()); }
+                p := unsafe { OpenProcess(0x1000, 0, u32_of(&id)) };
+                if p != 0 {
+                    mut name := []u8[0; 520];
+                    mut n := []u8[8, 2, 0, 0];
+                    unsafe { _ := QueryFullProcessImageNameA(p, 0, name.cptr_mut(), n.cptr_mut()); _ := CloseHandle(p); }
+                    if slashes(&small(&name[..u32_of(&n).u64().min(520)].to_text_lossy())) == slashes(&want) { self.win = h; return; }
+                }
+            }
+            h = unsafe { GetWindow(h, 2) };
+        }
+    }
+    fn look(&mut self, now: u64) {
+        if !self.seen { return; }
+        circle := file("app/bin/borg-circle.exe").to_text_lossy();
+        a := self.circle.ready(&circle, now);
+        b := self.edge.ready(&circle, now);
+        c := self.frost.ready(&circle, now);
+        d := self.wind.ready(&circle, now);
+        self.find_window(false);
+        there := if self.win == 0 { "" } else if unsafe { IsIconic(self.win) } != 0 { "min" } else if unsafe { IsZoomed(self.win) } != 0 { "big" } else { "small" };
+        if self.reopen > 0 && (self.win == 0 || now > self.reopen) { self.open_window(); }
+        if there == "small" || there == "big" { if self.stage != "small" && self.stage != "big" && self.reopen == 0 { self.expect = 0; } if self.stage.len() > 0 { self.first = false; } }
+        if d {
+            left := self.expect.saturating_sub(now);
+            self.wind.post(0x800B, self.win, left / 1000 * 1000 | (if self.first { 0u64 } else { 1u64 << 32 }), false);
+            spot := self.centre();
+            r := (self.d.max(40).f64() / 2.0).max(20.0) * self.scale;
+            self.wind.post(0x800D, r.round().i64().u64() | (if self.state != "closed" { 1u64 << 16 } else { 0u64 }) | (if self.ring_on { 1u64 << 17 } else { 0u64 }), spot, false);
+            v := unsafe { GetPropA(self.wind.h, "BorgWin\0".cstr()) };
+            ring := unsafe { GetPropA(self.wind.h, "BorgRing\0".cstr()) };
+            self.stage = ["", "min", "small", "big"][v & 3].to_string();
+            self.hiding = (v & 4) != 0;
+            fly := (v & 8) != 0;
+            gone := (v >> 8).i64();
+            if self.shut >= 0 && gone > 0 && gone != self.shut { self.put_away(); }
+            self.shut = gone;
+            if fly && ring > 0 && self.state != "closed" { self.ring_alpha = (ring - 1).f64() / 100.0; if !self.ring_on { self.ring_on = true; self.ring_dust = false; } }
+            else if self.flying && !fly { self.ring_alpha = 1.0; }
+            self.flying = fly;
+        }
+        up := self.stage == "small" || self.stage == "big";
+        if c { self.frost.post(0x8006, if up { self.win } else { 0 }, 0, false); }
+        if !self.flying && self.state != "closed" {
+            if self.in_window() { self.ring_on = false; self.ring_dust = false; }
+            else if !up && !self.ring_on { self.ring_alpha = 1.0; self.ring_on = true; self.ring_dust = false; }
+        }
+        loud := if self.state == "listening" { ((self.level * 14.0).min(1.0) * 1000.0).i64().u64() } else { 0 };
+        if a {
+            spot := self.centre();
+            self.circle.post(0x8004, 0, spot, false);
+            self.circle.post(0x8003, (self.d.f64() / 2.0 * self.scale).round().i64().u64(), 0, false);
+            seen := self.ring_on && self.ring_alpha > 0.3;
+            n: u64 = if !seen { 0 } else if self.state == "listening" { 2 } else if self.state == "thinking" { 3 } else if self.state == "speaking" { 4 } else { 1 };
+            self.circle.post(0x8001, n, if self.ring_dust && seen == self.ring_on { 0 } else { 1 }, false);
+            self.circle.post(0x8002, loud, 0, false);
+            clicks := unsafe { GetPropA(self.circle.h, "BorgClick\0".cstr()) };
+            if clicks != self.circle.clicks { self.circle.clicks = clicks; self.click(clicks % 8, now); }
+        }
+        if b {
+            face := text(&self.face(), "edge");
+            n: u64 = if self.video.len() > 0 { 6 } else if face == "ready" { 1 } else if face == "listening" { 2 } else if face == "thinking" { 3 } else if face == "speaking" { 4 } else { 0 };
+            self.edge.post(0x8001, n, 0, false);
+            self.edge.post(0x8002, loud, 0, false);
+            step := if up && self.state == "thinking" { unsafe { GetPropA(self.win, "BorgStep\0".cstr()) } } else { 0 };
+            self.edge.post(0x8006, if step == 2 { 0x3fd68a } else if step == 3 { 0x4da3ff } else if step == 4 { 0x2fd0c8 } else { 0 }, 0, false);
+        }
+    }
+    fn centre(&self) -> u64 {
+        w := self.d + 2 * (self.d.f64() * 1.25).i64();
+        h := self.d + 2 * (self.d.f64() * 0.45).i64();
+        cx := ((self.x + (w - 1) / 2).f64() * self.scale).round().i64();
+        cy := ((self.y + (h - 1) / 2).f64() * self.scale).round().i64();
+        ((cy.u64() & 0xFFFFFFFF) << 32) | (cx.u64() & 0xFFFFFFFF)
+    }
+    fn click(&mut self, e: u64, now: u64) {
+        if e == 1 { if self.state == "speaking" { self.pause(); } else { self.tap_at = now; if self.stage == "small" || self.stage == "big" { self.hide(); } else { self.show(); } } }
+        else if (e == 2 || e == 3) && self.state == "speaking" { self.speed(e == 3); }
+        else if e == 4 { if now - self.tap_at > 800 { self.show(); } }
+        else if e == 5 || e == 6 {
+            mut r := []u8[0; 16];
+            unsafe { _ := GetWindowRect(self.circle.h, r.cptr_mut()); }
+            n := |i: u64| -> i64 { v := u32_of(&r[i..i + 4]).i64(); if v >= 2147483648 { v - 4294967296 } else { v } };
+            cx := (n(0) + n(8)).f64() / 2.0 / self.scale;
+            cy := (n(4) + n(12)).f64() / 2.0 / self.scale;
+            if e == 6 { size := unsafe { GetPropA(self.circle.h, "BorgSize\0".cstr()) }; self.d = (2.0 * size.f64() / self.scale).i64().max(24).min(320); across := unsafe { GetSystemMetrics(0) }; wide := across.f64() / self.scale; self.save("ring_cm", &tenth(self.d.f64() / (wide / 30.0))); }
+            if e == 5 && self.on("ring_pinned") { return; }
+            w := self.d + 2 * (self.d.f64() * 1.25).i64();
+            h := self.d + 2 * (self.d.f64() * 0.45).i64();
+            self.x = (cx - w.f64() / 2.0).round().i64();
+            self.y = (cy - h.f64() / 2.0).round().i64();
+            self.save("ring_x", &f"{self.x}");
+            self.save("ring_y", &f"{self.y}");
+        }
+    }
+
+    // ---- tools: they go on by themselves, also through a restart
+    fn meeting(&mut self) {
+        if self.meet.len() > 0 {
+            fs::write(f"{self.meet}/stop".bytes(), b"stop").ignore();
+            fs::remove_file(&file("context/meeting.json")).ignore();
+            self.note("Call notes stopped, writing the last lines.");
+            self.meet_end = mem::replace(&mut self.meet, "".to_string());
+            self.meet_t = host::now_ms();
+            return;
+        }
+        s := stamp();
+        b := s.bytes();
+        d := file(&f"context/meetings/{b[..10].to_text_lossy()}_{b[11..13].to_text_lossy()}{b[14..16].to_text_lossy()}{host::now_ms() % 60000 / 1000 + 10}").to_text_lossy();
+        id := apart(f"\"{self.exe()}\" notes \"{d}\" 30", "");
+        self.meet = d;
+        _ := swap_in(&file("context/meeting.json"), f"{{\"pid\": {id}, \"dir\": \"{escaped(&self.meet)}\", \"t0\": {now_s()}}}".bytes());
+        self.note("Call notes started (PC sound + your mic, nothing goes online). Click Call notes again to stop.");
+    }
+    fn recorder(&mut self) {
+        if self.video.len() > 0 {
+            fs::write(f"{self.video}.stop".bytes(), b"stop").ignore();
+            fs::remove_file(&file("context/recording.json")).ignore();
+            self.video_end = mem::replace(&mut self.video, "".to_string());
+            self.video_t = host::now_ms();
+            return;
+        }
+        s := stamp();
+        b := s.bytes();
+        dir := fs::join(&fs::join(&borg_paths::home(), b"Videos").bytes, b"Borg").bytes;
+        fs::create_dir_all(&dir).ignore();
+        v := f"{dir.to_text_lossy()}/screen_{b[..10].to_text_lossy()}_{b[11..13].to_text_lossy()}{b[14..16].to_text_lossy()}{host::now_ms() % 60000 / 1000 + 10}.mp4";
+        mut ff := "".to_string();
+        bins := file(".venv/Lib/site-packages/imageio_ffmpeg/binaries");
+        for n in fs::list_dir(&bins) ?? [][]u8() { if n.ends_with(b".exe") { ff = fs::join(&bins, &n).bytes.to_text_lossy(); } }
+        if fs::exists(&file("app/bin/ffmpeg.exe")) { ff = file("app/bin/ffmpeg.exe").to_text_lossy(); }
+        lg := file("context/screen_record.log").to_text_lossy();
+        id := apart(f"\"{self.exe()}\" record \"{ff}\" \"{v}\" \"{lg}\" {number(&self.c, "record_fps", 30.0).i64()}", "");
+        self.video = v;
+        _ := swap_in(&file("context/recording.json"), f"{{\"grail\": true, \"pid\": {id}, \"out\": \"{escaped(&self.video)}\", \"log\": \"{escaped(&lg)}\", \"started\": \"{b[11..].to_text_lossy()}\", \"t0\": {now_s()}}}".bytes());
+        self.note("Recording the screen, without sound. Click the button again to stop.");
+    }
+    fn tools(&mut self, now: u64) {
+        if self.meet_end.len() > 0 && (fs::exists(f"{self.meet_end}/done".bytes()) || now - self.meet_t > 120000) {
+            d := mem::replace(&mut self.meet_end, "".to_string());
+            _ := apart(f"notepad.exe \"{slashes_back(&d)}\\transcript.md\"", "");
+            self.ask(&f"[Call notes] A call was just transcribed to {d}/transcript.md and the file is now open on his screen. Do NOT read or summarise it yet. Just ask, as the last <say>: 'Your call notes are open. Do you want me to summarise them so you can send them?' If he says yes: read it, write {d}/summary.md (short summary, decisions, action items - who does what), open summary.md in Notepad (notepad.exe), and tell him in 1-2 sentences.");
+        }
+        if self.video_end.len() > 0 && now - self.video_t > 700 && (!fs::exists(f"{self.video_end}.stop".bytes()) || now - self.video_t > 25000) {
+            v := mem::replace(&mut self.video_end, "".to_string());
+            size := if Ok(m) := fs::metadata(v.bytes()) { m.size() } else { 0 };
+            if size > 1000 { self.note("Screen video saved in Videos, Borg."); _ := apart(f"explorer.exe /select,\"{slashes_back(&v)}\"", ""); } else { self.note("Screen recording failed, see screen_record.log."); }
+        }
+    }
+    fn found_again(&mut self) {
+        if Some(d) := parsed(&(fs::read(&file("context/meeting.json")) ?? []u8())) { dir := text(&d, "dir"); if dir.len() > 0 && !fs::exists(f"{dir}/done".bytes()) && lives(number(&d, "pid", 0.0).i64().u32()) { self.meet = dir; self.note("Call notes are still running. Click Call notes again to stop them."); } }
+        if Some(d) := parsed(&(fs::read(&file("context/recording.json")) ?? []u8())) { v := text(&d, "out"); if v.len() > 0 && lives(number(&d, "pid", 0.0).i64().u32()) { self.video = v; self.note("Screen recording is still running. Click Screen record to stop it."); } }
+    }
+
+    // ---- looking after things
+    fn park(&mut self) { raw := f"{listed(&self.waiting)}"; _ := swap_in(&file("context/restart_held.json"), raw.bytes()); }
+    fn restart_check(&mut self) {
+        f := file("context/restart_request.json");
+        if self.restarting > 0 { if host::now_ms() > self.restarting { self.restarting = u64::MAX / 2; _ := apart(f"powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{file("restart_bg.ps1").to_text_lossy()}\" -Now", ""); } return; }
+        if !fs::exists(&f) { return; }
+        e := parsed(f"{{\"state\": \"{self.state}\", \"busy\": {self.busy}, \"bg\": {self.bg}, \"asking\": {self.decoding}, \"jobs\": {self.jobs.len() > 0}, \"switching\": {self.then.len() > 0}, \"dictate\": {self.dictate}, \"talking\": {self.active > 0}, \"rec\": {self.mic}}}".bytes()) ?? return;
+        d := parsed(alarms("restart", &e).bytes()) ?? return;
+        if !yes(&d, "now") { return; }
+        fs::remove_file(&f).ignore();
+        self.log("restart: app idle -> restarting now");
+        self.note("Restarting to apply my changes.");
+        self.speak("Restarting to apply my changes. Back in a few seconds.");
+        self.restarting = host::now_ms() + 4000;
+    }
+    fn background(&mut self) {
+        if self.sid.len() == 0 { return; }
+        if self.watch.gone && self.watch.tries < 5 { tries := self.watch.tries + 1; self.watch.shut(); self.watch = launch(f"\"{self.exe()}\" watch", tries); self.watched = "".to_string(); self.log(&f"Grail watches the chat, start {tries}"); }
+        now := f"hold {if self.busy || self.mic { 1 } else { 0 }}\nchat {self.sid}";
+        if now != self.watched { self.watch.say(&now); self.watched = now; }
+        mut hear := []string();
+        for l in self.watch.lines() { if Some(e) := parsed(l.bytes()) { if text(&e, "k") == "busy" { self.working = yes(&e, "on"); } else if text(&e, "k") == "say" { hear.push(text(&e, "v")); } } }
+        for s in &hear { self.speak(s); }
+        if self.busy { return; }
+        w := judged("work", f"{{\"state\": \"{self.state}\", \"active\": {self.working}, \"rec\": {self.mic}, \"bg\": {self.bg}, \"prev\": \"{self.prev_bg}\"}}");
+        was := self.bg;
+        self.prev_bg = text(&w, "prev");
+        self.bg = yes(&w, "bg");
+        if self.bg && !was { self.log("background work seen -> showing 'working'"); self.status(&f"{{\n  \"state\": \"busy\",\n  \"since\": \"{stamp().bytes()[11..].to_text_lossy()}\",\n  \"question\": \"(continuing a task)\"\n }}"); }
+        if was && !self.bg { self.status(&f"{{\n  \"state\": \"idle\",\n  \"since\": \"{stamp().bytes()[11..].to_text_lossy()}\"\n }}"); }
+        to := text(&w, "to");
+        if to.len() > 0 { self.set(&to); }
+    }
+    fn health(&mut self) {
+        if self.accounts.gone && self.accounts.tries < 5 { tries := self.accounts.tries + 1; self.accounts.shut(); self.accounts = launch(f"\"{file("app/bin/borg-app.exe").to_text_lossy()}\" {unsafe { GetCurrentProcessId() }}", tries); }
+        _ := self.accounts.lines();
+        raw := fs::read(&file("context/accounts.json")) ?? return;
+        doc := parsed(&raw) ?? return;
+        self.acct = text(&doc, "line");
+        mut five := -1.0;
+        mut hit := "".to_string();
+        mut back := "".to_string();
+        mut use := "".to_string();
+        if Some(r) := doc.get("raw") { if Some(lv) := r.get("lanes") { if Some(lanes) := lv.as_array() { for l in lanes {
+            if text(l, "provider") != "claude" && text(l, "lane") != "claude" { continue; }
+            Some(av) := l.get("accounts") else { continue; };
+            Some(all) := av.as_array() else { continue; };
+            for a in all {
+                if !yes(a, "active") { continue; }
+                Some(u) := a.get("usage") else { continue; };
+                Some(wv) := u.get("windows") else { continue; };
+                Some(ws) := wv.as_array() else { continue; };
+                for w in ws {
+                    lab := text(w, "label");
+                    name := if lab.starts_with("5") { "5-hour".to_string() } else if small(&lab).starts_with("week") { "week".to_string() } else { lab };
+                    pct := number(w, "used_percent", 0.0);
+                    ms := number(w, "resets_at_ms", 0.0).i64();
+                    (day, at) := if ms > 0 { on_clock(ms.u64()) } else { ("".to_string(), "".to_string()) };
+                    if name == "5-hour" { five = pct; }
+                    if pct >= 100.0 && hit.len() == 0 { hit = name.to_string(); back = at.to_string(); }
+                    if use.len() > 0 { use.append("; "); }
+                    use.append(&f"{name}: {pct.floor().i64()}% used{if at.len() > 0 { f" (resets {if name == "5-hour" { at } else { f"{day.bytes()[..3].to_text_lossy()} {at}" }})" } else { "".to_string() }}");
+                }
+            }
+        } } } }
+        self.usage = use;
+        if five < 0.0 { return; }
+        e := parsed(f"{{\"five\": {tenth(five)}, \"hit\": \"{hit}\", \"back\": \"{back}\", \"was\": \"{self.lim}\"}}".bytes()) ?? return;
+        d := parsed(alarms("limit", &e).bytes()) ?? return;
+        t := text(&d, "note");
+        if t.len() > 0 { self.note(&t); self.speak(&f"{self.notice}."); }
+        if text(&d, "state") != self.lim { self.lim = text(&d, "state"); l := self.lim.to_string(); self.save_text("lim_state", &l); }
+        if self.busy {
+            quiet := (host::now_ms() - self.last_event).f64() / 1000.0;
+            q := parsed(f"{{\"quiet\": {tenth(quiet)}, \"told\": {self.told_quiet.i64()}, \"chat\": true, \"engine\": {fs::exists(PIPE.bytes()) || true}, \"net\": true, \"hit\": \"{hit}\", \"back\": \"{back}\", \"step\": \"{escaped(&self.last_step)}\"}}".bytes()) ?? return;
+            r := parsed(alarms("quiet", &q).bytes()) ?? return;
+            n := text(&r, "note");
+            if n.len() > 0 { self.told_quiet = number(&r, "told", 0.0); self.note(&n); if self.told_quiet > 1.0 { self.speak(&f"{self.notice}."); } }
+        }
+    }
+    fn helper_dots(&mut self) {
+        dir := file("context/helpers");
+        mut on := []u64();
+        for n in fs::list_dir(&dir) ?? [][]u8() {
+            if !n.ends_with(b".json") || n == b"closed.json" { continue; }
+            Some(d) := parsed(&(fs::read(&fs::join(&dir, &n).bytes) ?? []u8())) else { continue; };
+            if !yes(&d, "active") || now_s().f64() - number(&d, "ts", 0.0) > 180.0 { continue; }
+            s := small(&n.to_text_lossy());
+            on.push(if s.starts_with("doc") { 0xFF6E7D } else if s.starts_with("agent") { 0x5FFF9B } else { 0x5AC3FF });
+        }
+        for i in 4u64 {
+            v := if i < on.len() { on[i] } else { 0 };
+            if self.helpers[i] != v { self.helpers[i] = v; if self.circle.h != 0 { unsafe { _ := PostMessageA(self.circle.h, 0x8006, i, v); } } }
+        }
+    }
+}
+fn changed(m: &fs::Metadata) -> u64 { m.modified.seconds.u64() }
+fn seconds() -> f64 { host::now_ms().f64() / 1000.0 }
+fn slashes(t: &str) -> string { mut o := []u8(); for c in t.bytes() { o.push(if c == 92 { 47u8 } else { c }); } o.to_text_lossy() }
+fn slashes_back(t: &str) -> string { mut o := []u8(); for c in t.bytes() { o.push(if c == 47 { 92u8 } else { c }); } o.to_text_lossy() }
+fn one_line(t: &str) -> string { mut o := []u8(); for c in t.bytes() { if c == 10 { for x in b" | " { o.push(x); } } else if c != 13 { o.push(c); } } o.to_text_lossy() }
+fn quoted_arg(t: &str) -> string { mut o := []u8(); for c in t.bytes() { if c == 34 { o.push(39); } else if c >= 32 { o.push(c); } } o.to_text_lossy() }
+fn sentences(t: &str) -> []string {
+    b := t.bytes();
+    mut out := []string();
+    mut from: u64 = 0;
+    for i in b.len() { if (b[i] == 46 || b[i] == 33 || b[i] == 63) && (i + 1 == b.len() || b[i + 1] <= 32) { s := trimmed(&b[from..i + 1].to_text_lossy()); if s.len() > 0 { out.push(s); } from = i + 1; } }
+    s := trimmed(&b[from..].to_text_lossy());
+    if s.len() > 0 { out.push(s); }
+    out
+}
+// The newest recording; the last 20 stay, for tuning.
+fn newest_sample() -> string {
+    dir := file("context/stt_samples");
+    mut all := [](u64, string)();
+    for n in fs::list_dir(&dir) ?? [][]u8() { if n.ends_with(b".wav") { p := fs::join(&dir, &n).bytes; if Ok(m) := fs::metadata(&p) { all.push((changed(&m), p.to_text_lossy())); } } }
+    mut best := "".to_string();
+    mut at: u64 = 0;
+    for a in &all { if a.0 >= at { at = a.0; best = a.1.to_string(); } }
+    while all.len() > 20 { mut k: u64 = 0; for i in all.len() { if all[i].0 < all[k].0 { k = i; } } old := all.remove(k); fs::remove_file(old.1.bytes()).ignore(); }
+    best
+}
+fn lives(id: u32) -> bool { h := unsafe { OpenProcess(0x100000, 0, id) }; if h == 0 { return false; } r := unsafe { WaitForSingleObject(h, 0) }; unsafe { _ := CloseHandle(h); } r != 0 }
+// Starts a program that lives on by itself; its number.
+fn apart(line: &str, dir: &str) -> u32 {
+    mut l := f"{line}\0".bytes().to_vec();
+    mut start := []u8[0; 104];
+    start[0] = 104;
+    mut done := []u8[0; 24];
+    d := f"{dir}\0".bytes().to_vec();
+    at := unsafe { VirtualAlloc(0, 4096, 0x3000, 4) };
+    for i in d.len().min(4000) { unsafe { from_exposed<u8>(at + i).write(d[i]); } }
+    if unsafe { CreateProcessA(0, l.cptr_mut(), 0, 0, 0, 0x08000200, 0, if dir.len() > 0 { at } else { 0 }, start.cptr(), done.cptr_mut()) } == 0 { return 0; }
+    unsafe { _ := CloseHandle(u64_in(&done)); _ := CloseHandle(u64_in(&done[8..16])); }
+    u32_of(&done[16..20])
+}
+
+// He names a skill: it has to be read (phrases in context/skill_triggers.json).
+fn skills(t: &str) -> string {
+    low := f" {small(t)} ";
+    b := low.bytes();
+    letter := |c: u8| -> bool { c >= 97 && c <= 122 };
+    mut files := []string();
+    if Some(doc) := parsed(&(fs::read(&file("context/skill_triggers.json")) ?? []u8())) { if Some(all) := doc.as_object() { for m in all {
+        if m.key.starts_with("_") { continue; }
+        Some(list) := m.value.as_array() else { continue; };
+        mut hit := false;
+        for p in list {
+            w := small(p.as_str() ?? "");
+            if w.len() == 0 { continue; }
+            mut from: u64 = 0;
+            while from + w.len() <= b.len() { Some(k) := b[from..].find(w.bytes()) else { break; }; at := from + k; if (at == 0 || !letter(b[at - 1])) && (at + w.len() >= b.len() || !letter(b[at + w.len()])) { hit = true; break; } from = at + 1; }
+        }
+        if !hit { continue; }
+        mut path := f"skills\\{m.key}\\SKILL.md";
+        for (k, p) in [("product-brainstorming", "skills\\library\\knowledge-work-plugins\\product-brainstorming\\SKILL.md"), ("writing-plans", "skills\\library\\superpowers\\writing-plans\\SKILL.md")] { if m.key == k { path = p.to_string(); } }
+        files.push(path);
+        if m.key == "critical_thinking" { files.push("skills\\critical_thinking\\deep.md".to_string()); files.push("the project's notes.md + the real code/files before any claim".to_string()); }
+    } } }
+    named := rx("\\b(use|using|with|run|apply|load)\\b[^.?!]{0,40}\\bskills?\\b", false).find(&signs(&low), true).is_some();
+    if files.len() == 0 && !named { return "".to_string(); }
+    mut list := "".to_string();
+    for f in &files { if list.len() > 0 { list.append(", "); } list.append(f); }
+    f" SKILLS ASKED (mandatory): read {if list.len() > 0 { list } else { "the skill he names".to_string() }}{if named { "; a skill named but not listed -> find it in skills\\ or Select-String skills\\CATALOG.md, then read its SKILL.md" } else { "" }} BEFORE answering. FIRST screen line: **Read:** <files actually opened this turn>. Could not read one -> say so."
+}
+
+// Is there a way to Claude? Within 3 seconds.
+fn net() {
+    mut room := []u8[0; 512];
+    unsafe { _ := WSAStartup(0x202, room.cptr_mut()); }
+    s := unsafe { WSASocketW(2, 1, 6, 0, 0, 0x80) };
+    to := []u8[2, 0, 1, 0xBB, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+    mut one := []u8[1, 0, 0, 0];
+    unsafe { _ := ioctlsocket(s, 0x8004667E, one.cptr_mut()); _ := ws_connect(s, to.cptr(), 16); }
+    mut set := []u8();
+    low_bytes(&mut set, 1, 8);
+    low_bytes(&mut set, s, 8);
+    mut wait := []u8();
+    low_bytes(&mut wait, 3, 4);
+    low_bytes(&mut wait, 0, 4);
+    good := unsafe { ws_select(0, 0, set.cptr_mut(), 0, wait.cptr()) } == 1;
+    out(if good { "{\"k\": \"net\", \"v\": \"ok\"}" } else { "{\"k\": \"net\", \"v\": \"down\"}" });
+}
+
+// His screen as a picture and what is selected in Ableton, for the question that comes.
+fn context() {
+    pic := file("context/latest.png").to_text_lossy();
+    cmd := f"Add-Type -AssemblyName System.Windows.Forms,System.Drawing;Add-Type 'using System.Runtime.InteropServices; public class D{{[DllImport(\\\"user32.dll\\\")]public static extern bool SetProcessDPIAware();}}';[D]::SetProcessDPIAware()|Out-Null; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds;$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($bmp);$g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $bmp.Save('{slashes_back(&pic)}',[System.Drawing.Imaging.ImageFormat]::Png)";
+    _ := apart(f"powershell.exe -NoProfile -Command \"{cmd}\"", "");
+    a := ableton("selection");
+    b := if a.len() > 0 { ableton("session") } else { "".to_string() };
+    what := if a.len() > 0 { f"\"selection\": {a}, \"session\": {if b.len() > 0 { b } else { "null".to_string() }}" } else { "\"error\": \"Ableton not reachable\"".to_string() };
+    _ := swap_in(&file("context/latest.json"), f"{{{what}, \"captured_at\": \"{stamp()}\"}}".bytes());
+    out("{\"k\": \"end\"}");
+}
+fn ableton(what: &str) -> string {
+    mut room := []u8[0; 65536];
+    unsafe { _ := WSAStartup(0x202, room.cptr_mut()); }
+    s := unsafe { WSASocketW(2, 1, 6, 0, 0, 0x80) };
+    to := []u8[2, 0, 0x26, 0x95, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];      // port 9877
+    if unsafe { ws_connect(s, to.cptr(), 16) } != 0 { unsafe { _ := closesocket(s); } return "".to_string(); }
+    mut late := []u8();
+    low_bytes(&mut late, 2000, 4);
+    unsafe { _ := ws_setsockopt(s, 0xFFFF, 0x1006, late.cptr(), 4); }
+    ask := f"{{\"cmd\":\"{what}\"}}\n";
+    unsafe { _ := ws_send(s, ask.bytes().cptr(), ask.len().i32(), 0); }
+    mut all := []u8();
+    while all.len() == 0 || all[all.len() - 1] != 10 { n := unsafe { ws_recv(s, room.cptr_mut(), 65536, 0) }; if n <= 0 { break; } for i in n.u64() { all.push(room[i]); } }
+    unsafe { _ := closesocket(s); }
+    Some(k) := all.find(b"\"result\":") else { return "".to_string(); };
+    Some(d) := parsed(&all) else { return "".to_string(); };
+    if d.get("result").is_none() { return "".to_string(); }
+    body := all.trim();
+    body[k + 9..body.len() - 1].to_text_lossy()
+}
+
+// A UDP line on this PC, never waiting; 0 = somebody else has it.
+fn post_box(port: u16) -> u64 {
+    s := unsafe { WSASocketW(2, 2, 17, 0, 0, 0x80) };
+    at := []u8[2, 0, (port >> 8).u8(), (port & 255).u8(), 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+    mut one := []u8[1, 0, 0, 0];
+    if unsafe { ws_bind(s, at.cptr(), 16) } != 0 { unsafe { _ := closesocket(s); } return 0; }
+    unsafe { _ := ioctlsocket(s, 0x8004667E, one.cptr_mut()); }
+    s
+}
+
+fn core() -> u64 {
+    mut off: u16 = 0;
+    for c in process::var("BORG_CORE_TEST") ?? []u8() { if c >= 48 && c <= 57 { off = off * 10 + (c - 48).u16(); } }
+    m := unsafe { CreateMutexA(0, 0, f"Local\\BorgUI_single_instance{if off > 0 { f"_{off}" } else { "".to_string() }}\0".cstr()) };
+    r := unsafe { WaitForSingleObject(m, 6000) };
+    if r != 0 && r != 0x80 { return 3; }
+    mut room := []u8[0; 65536];
+    unsafe { _ := SetProcessDpiAwarenessContext(u64::MAX - 3); _ := WSAStartup(0x202, room.cptr_mut()); _ := CoInitializeEx(0, 0); }
+    raw := fs::read(&file("config.json")) ?? b"{}".to_vec();
+    c := parsed(&raw) ?? return 4;
+    self_exe := file("app/bin/borg-lists.exe").to_text_lossy();
+    circle := file("app/bin/borg-circle.exe").to_text_lossy();
+    seen := off == 0;
+    none := |job: &str| -> Link { Link { job: job.to_string(), kid: Kid { .. }, .. } };
+    mut a := Core {
+        off, seen, words: words(), c, c_raw: raw, ears: launch(f"\"{self_exe}\" ears", 1), mouth: Kid { .. }, watch: Kid { .. }, accounts: Kid { .. },
+        circle: if seen { Link::begin("", &circle) } else { none("") }, edge: if seen { Link::begin("edge", &circle) } else { none("edge") },
+        frost: if seen { Link::begin("frost", &circle) } else { none("frost") }, wind: if seen { Link::begin("wind", &circle) } else { none("wind") }, helpers: []u64[0; 4], ..
+    };
+    a.log("Borg core in Grail started");
+    a.lim = text(&a.c, "lim_state");
+    dpi := unsafe { GetDpiForSystem() };
+    a.scale = if seen { dpi.f64() / 96.0 } else { 1.0 };
+    across := unsafe { GetSystemMetrics(0) };
+    wide := across.f64() / a.scale;
+    a.d = (number(&a.c, "ring_cm", 1.5) * (wide / 30.0)).i64();
+    a.x = number(&a.c, "ring_x", 1100.0).i64();
+    a.y = number(&a.c, "ring_y", 600.0).i64();
+    a.start_mouth(1);
+    old := text(&a.c, "borg_session");
+    first := if old.len() > 0 { old } else { "-".to_string() };
+    a.open_chat(&first);
+    if off == 0 { a.jobs.push(Job { what: "ready".to_string(), kid: launch(f"\"{self_exe}\" hear", 0), .. }); }
+    keys := post_box(9878 + off);
+    buttons := post_box(9879 + off);
+    if keys == 0 || buttons == 0 { a.log("the ports of the app are taken"); return 5; }
+    if seen { t := post_box(9880); if t != 0 { unsafe { _ := closesocket(t); } _ := apart(f"\"{file("app/bin/borg-key.exe").to_text_lossy()}\"", ""); } }
+    a.found_again();
+    begun := host::now_ms();
+    mut opened := false;
+    mut t := []u64[0; 8];
+    while a.run {
+        now := host::now_ms();
+        mut quiet := true;
+        for (s, key) in [(keys, true), (buttons, false)] {
+            for _ in 20 {
+                n := unsafe { ws_recv(s, room.cptr_mut(), 65536, 0) };
+                if n <= 0 { break; }
+                quiet = false;
+                what := room[..n.u64()].to_vec();
+                if !key { a.button(&what); } else if what == b"down" || what == b"key" { a.key("down"); } else if what == b"up" { a.key("up"); } else if what == b"left" { a.speed(false); } else if what == b"right" { a.speed(true); } else if what == b"space" { a.pause(); }
+            }
+        }
+        a.ears_say();
+        a.mouth_says();
+        if a.jobs.len() > 0 { a.work(); }
+        a.add_words();
+        if a.show_later > 0 && now > a.show_later { a.show_later = 0; s := text(&a.c, "borg_session"); again := if s.len() > 0 { s } else { "-".to_string() }; a.open_chat(&again); }
+        if a.then == "quiet" && now > a.silent_until { a.then = "".to_string(); if a.state == "thinking" && !a.busy { a.note("I didn't catch that. Tap and try again."); a.set("ready"); } }
+        if a.auto >= 0.0 && a.mic && now - t[0] >= 40 {
+            t[0] = now;
+            e := parsed(f"{{\"t\": {fine(seconds())}, \"t0\": {fine(a.auto)}, \"v\": {fine((a.level * 14.0).min(1.0))}, \"sound\": {a.sound}, \"held\": {a.held}, \"timeout\": {a.auto_out}}}".bytes()) ?? continue;
+            why := a.mind.level(&e, &a.c);
+            if why.len() > 0 { a.log(&f"listen end: {why}"); a.finish(); }
+        }
+        if a.show_at > 0 && now >= a.show_at { a.show(); }
+        if now - t[1] >= 30 { t[1] = now; a.look(now); }
+        if now - t[2] >= 500 { t[2] = now; a.restart_check(); a.tools(now); }
+        if now - t[3] >= 1000 { t[3] = now; a.settings(); a.background(); a.tell_window(); mut k: u64 = 0; while k < a.trash.len() { if now > a.trash[k].0 { x := a.trash.remove(k); fs::remove_file(x.1.bytes()).ignore(); } else { k += 1; } } }
+        if now - t[4] >= 2000 && seen { t[4] = now; a.helper_dots(); }
+        if now - t[5] >= 5000 { t[5] = now; if off == 0 { a.health(); } }
+        if !opened && now - begun > 1500 { opened = true; if a.state == "closed" { a.set("ready"); } }
+        if t[6] == 0 && now - begun > 3500 && a.sid.len() > 0 {
+            t[6] = 1;
+            f := file("context/restart_held.json");
+            if Some(v) := parsed(&(fs::read(&f) ?? []u8())) { fs::remove_file(&f).ignore(); if Some(all) := v.as_array() { for q in all { a.log("replay after restart"); a.ask(q.as_str() ?? ""); } } }
+        }
+        if quiet { host::sleep_ms(if a.mic || a.jobs.len() > 0 { 5 } else { 10 }); }
+    }
+    a.quiet();
+    for l in [&mut a.circle, &mut a.edge, &mut a.frost, &mut a.wind] { l.post(0x8005, 0, 0, true); }
+    for k in [&mut a.ears, &mut a.mouth, &mut a.watch, &mut a.accounts] { k.end(); }
+    0
+}
+
 fn main() -> u64 {
     args := env::args();
+    if args.len() == 2 && args[1] == "core" { return core(); }
+    if args.len() == 2 && args[1] == "net" { net(); return 0; }
+    if args.len() == 2 && args[1] == "context" { context(); return 0; }
     if args.len() == 2 && args[1] == "ears" { ears(); return 0; }
     if args.len() == 4 && args[1] == "notes" { mut s: u64 = 0; for c in args[3].bytes() { if c >= 48 && c <= 57 { s = s * 10 + (c - 48).u64(); } } notes(&args[2], s.max(2)); return 0; }
     if args.len() == 6 && args[1] == "record" { return record(&args[2], &args[3], &args[4], &args[5]); }
