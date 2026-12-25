@@ -17,6 +17,7 @@ use process;
 // Piece 3, first part: `mind` decides what a press of the Copilot key means and when he has stopped talking (was _down, _up and
 // _level). One event a line in, one decision a line out.
 // Piece 5, first part: `mind` also takes a finished answer apart and files it (was split_suggest, save_tags, log_topic_chat).
+// `chat <id or -> <folder> <model> <effort>` goes on with a chat, or opens a new one when it is gone (was BorgD.start and _new).
 // Written to context/accounts.json: {"acct": line for the window, "switched": name or "", "raw": answer of `borg accounts`}.
 extern "C" lib "kernel32" fn OpenProcess(rights: u32, inherit: i32, id: u32) -> u64;
 extern "C" lib "kernel32" fn WaitForSingleObject(h: u64, ms: u32) -> u32;
@@ -568,6 +569,24 @@ fn watch(root: &str) {
     }
 }
 
+fn chat(old: &str, dir: &str, model: &str, effort: &str) {
+    if old != "-" {
+        Some(doc) := call("sessions.list", "{\"include_subagents\": false}", 30000) else { out("{\"k\": \"failed\", \"why\": \"the engine does not answer\"}"); return; };
+        if Some(r) := doc.get("result") { if Some(all) := r.as_array() { for s in all { if text(s, "session_id") == old { out(&f"{{\"k\": \"chat\", \"sid\": \"{old}\", \"new\": false}}"); return; } } } }
+    }
+    for _ in 3 {      // 1 of 4 starts lost a call (12-22)
+        Some(doc) := call("session.create", &f"{{\"cwd\": \"{escaped(dir)}\", \"provider\": \"claude\", \"model\": \"{escaped(model)}\"}}", 30000) else { continue; };
+        Some(r) := doc.get("result") else { continue; };
+        sid := text(r, "session_id");
+        if sid.len() == 0 { continue; }
+        if call("session.configure", &f"{{\"session_id\": \"{sid}\", \"model\": \"{escaped(model)}\", \"effort\": \"{escaped(effort)}\"}}", 30000).is_none() { continue; }
+        if call("settings.set", &f"{{\"session_id\": \"{sid}\", \"key\": \"access\", \"value\": \"full\"}}", 30000).is_none() { continue; }
+        out(&f"{{\"k\": \"chat\", \"sid\": \"{sid}\", \"new\": true}}");
+        return;
+    }
+    out("{\"k\": \"failed\", \"why\": \"no new chat\"}");
+}
+
 fn follow(sid: &str, from: i64) {
     mut after := from;
     while true {
@@ -637,6 +656,7 @@ fn ask(sid: &str, id: &str, what: &str) {
 //      work (state, active, rec, bg, prev) -> to, bg, prev, note; stuck (...) -> stuck; face (state, busy, decoding, bg, fills) -> talk, edge
 // And about a finished answer:
 //      slash (text) -> text, key;   heard (text) -> do, arg, rest, save, clear, yes, no, back;   gate (text, now) -> way, tag, word
+//      handover (old, new, user, reply, rules, root) -> file, note
 //      answer (text) -> shown, suggest, saves, topic, says, clear;   file (mode, user, name, shown, topic, saves, root) -> filed
 const HOLD: f64 = 0.6;      // longer than this = he holds the key while he talks
 
@@ -854,6 +874,50 @@ fn topic_name(t: &str) -> string {
     out.trim().to_text_lossy()
 }
 
+// The folder of a topic, out of topics.json.
+fn folder_of(projects: &[u8], topic: &str) -> string {
+    want := topic_name(topic);
+    mut folder := "General".to_string();
+    mut raw := fs::read(&fs::join(projects, b"topics.json").bytes) ?? []u8();
+    if raw.starts_with(b"\xEF\xBB\xBF") { raw = raw[3..].to_vec(); }
+    if Some(doc) := parsed(&raw) { if Some(all) := doc.as_object() { for m in all { if !m.key.starts_with("_") && topic_name(&m.key) == want { if Some(v) := m.value.as_str() { folder = v.to_string(); } } } } }
+    folder
+}
+
+// What a new chat gets to know of the old one: without hidden tags, and cut at the end of a sentence.
+fn clipped(t: &str, most: u64) -> string {
+    tag := rx("\\[\\[[A-Z]+:?[^\\]]*\\]\\]", false);
+    mut left := signs(t);
+    mut kept := []u32();
+    while true {
+        Some(c) := tag.find(&left, true) else { break; };
+        for i in c[0].u64() { kept.push(left[i]); }
+        mut rest := []u32();
+        for i in c[1].u64()..left.len() { rest.push(left[i]); }
+        left = rest;
+    }
+    for c in &left { kept.push(c.*); }
+    s := signs(&trimmed(&unsigned(&kept)));
+    if s.len() <= most { return unsigned(&s); }
+    mut k: i64 = -1;
+    for i in most { if s[i] == 10 || (i + 1 < most && s[i + 1] == 32 && (s[i] == 46 || s[i] == 63 || s[i] == 33)) { k = i.i64(); } }
+    end := if k * 10 > most.i64() * 6 { (k + 1).u64() } else { most };
+    f"{tail(&unsigned(&s[..end]))} ...(cut)"
+}
+
+// The two texts of a topic switch: the old chat files its notes, the new one gets the rules and the last exchange.
+fn handover(e: &json::Value) -> string {
+    given := text(e, "root");
+    projects := if given.len() > 0 { fs::join(given.bytes(), b"projects").bytes } else { file("context/projects") };
+    old := text(e, "old");
+    new := text(e, "new");
+    dir := fs::join(&projects, folder_of(&projects, &old).bytes()).bytes;
+    fs::create_dir_all(&dir).ignore();
+    before := f"[Automatic topic filing - not from the user, do not speak.] Append to {fs::join(&dir, b"notes.md").bytes.to_text_lossy()} (create if missing) a section '## Chat summary {stamp()} ({old})' of 3-8 short lines about topic '{old}' only: what we discussed, decisions, results, next step. Lasting preferences -> context\\memory\\profile.md. Reply only: ok";
+    after := f"Read C:\\Users\\User\\Borg\\{text(e, "rules")} now and follow it from now on. Do NOT read the memory files now. This is an automatic fresh start to save tokens (topic change or long chat) - the user continues seamlessly, don't mention it. Current topic: {new}; its library folder {fs::join(&projects, folder_of(&projects, &new).bytes()).bytes.to_text_lossy()} has notes.md with past summaries - open it only if needed. Last exchange before the fresh start:\nUser: {clipped(&text(e, "user"), 1200)}\nYou: {clipped(&text(e, "reply"), 3000)}\nNow answer the user's message below.";
+    f"{{\"file\": \"{escaped(&before)}\", \"note\": \"{escaped(&after)}\"}}"
+}
+
 // Notes, the transcript, and the chat file of the project it was about.
 fn keep(e: &json::Value) -> string {
     given := text(e, "root");
@@ -873,11 +937,7 @@ fn keep(e: &json::Value) -> string {
     topic := text(e, "topic");
     if topic.len() > 0 {
         projects := fs::join(&root, b"projects").bytes;
-        want := topic_name(&topic);
-        mut folder := "General".to_string();
-        mut raw := fs::read(&fs::join(&projects, b"topics.json").bytes) ?? []u8();
-        if raw.starts_with(b"\xEF\xBB\xBF") { raw = raw[3..].to_vec(); }
-        if Some(doc) := parsed(&raw) { if Some(all) := doc.as_object() { for m in all { if !m.key.starts_with("_") && topic_name(&m.key) == want { if Some(v) := m.value.as_str() { folder = v.to_string(); } } } } }
+        folder := folder_of(&projects, &topic);
         dir := fs::join(&fs::join(&projects, folder.bytes()).bytes, b"chats").bytes;
         fs::create_dir_all(&dir).ignore();
         low := small(&topic.bytes().trim().to_text_lossy());
@@ -1377,7 +1437,7 @@ fn mind(settings: &[u8]) {
             kind := text(&e, "e");
             seen := if kind == "slash" { said.slash(&text(&e, "text")) } else if kind == "heard" { said.heard(&text(&e, "text")) }
                 else if kind == "gate" { said.gate(&text(&e, "text"), &text(&e, "now"), &(fs::read(&file("context/projects/topics.json")) ?? []u8())) }
-                else if kind == "answer" { answer(&text(&e, "text")) } else if kind == "file" { keep(&e) } else { shows(&kind, &e) };
+                else if kind == "answer" { answer(&text(&e, "text")) } else if kind == "file" { keep(&e) } else if kind == "handover" { handover(&e) } else { shows(&kind, &e) };
             if seen.len() > 0 { out(&seen); continue; }
             // He may have changed a setting since the last press.
             if kind != "level" || number(&e, "t0", 0.0) != m.mic { if Some(new) := parsed(&(fs::read(settings) ?? []u8())) { c = new; } }
@@ -1402,6 +1462,7 @@ fn main() -> u64 {
         follow(&args[2], n);
         return 0;
     }
+    if args.len() == 6 && args[1] == "chat" { chat(&args[2], &args[3], &args[4], &args[5]); return 0; }
     if args.len() >= 2 && args[1] == "watch" { watch(if args.len() == 3 { &args[2] } else { "" }); return 0; }
     if args.len() == 3 && args[1] == "spoken" { spoken(&args[2]); return 0; }
     if args.len() == 5 && args[1] == "steer" {
