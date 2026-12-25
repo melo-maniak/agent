@@ -480,7 +480,7 @@ impl Pane {
     fn size_extra(&mut self) {
         mut h: i64 = 0;
         if self.extra_open {
-            h = 4 * 36 + 8;
+            h = 3 * 36 + 8;
         }
         self.extra.aim(h, ui_window::ticks());
     }
@@ -672,7 +672,7 @@ impl Pane {
         else if act == ACT_PLUS { self.name = "".to_string(); self.typing = TYPE_NAME; }
         else if act == ACT_EXTRA { self.extra_open = !self.extra_open; self.size_extra(); }
         else if act == ACT_TOOL {
-            if at == 7 { command("/quit"); } else if at == 1 { self.browse = true; } else { tool(["library", "browser", "oldchat", "meeting", "record", "sphere", "restart"][at]); }
+            if at == 5 { command("/quit"); } else if at == 0 { self.browse = true; } else { tool(["", "meeting", "record", "sphere", "restart"][at]); }
         } else if act == ACT_FOLDER {
             if self.query.len() > 0 { self.open_folder(at); }
             else {
@@ -944,9 +944,9 @@ impl Pane {
     fn paint_extra(&mut self, w: &mut ui_window::Window, y0: i64, body: f64, lo: i64, hi: i64) {
         x := self.box.x + 10;
         rw := self.box.w - 20;
-        names := ["Library", "Browser", "Old chat", "Call notes", "Screen record", "Sphere", "Restart Borg", "Close Borg"];
+        names := ["Browser", "Call notes", "Screen record", "Sphere", "Restart Borg", "Close Borg"];
         half := (rw - 8) / 2;
-        for i in 8 {
+        for i in 6 {
             ty: i64 = 4 + (i.i64() / 2) * 36;
             vis := ((body - ty.f64()) / 32.0).min(1.0);
             if vis <= 0.0 { break; }

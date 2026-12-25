@@ -41,7 +41,6 @@ struct Command { name: string, about: string, more: string }
 
 fn commands() -> []Command {
     [
-        Command { name: "stop".to_string(), about: "Stop what Borg is doing".to_string(), more: "".to_string() },
         Command { name: "again".to_string(), about: "Say the last answer again".to_string(), more: "".to_string() },
         Command { name: "retry".to_string(), about: "Another answer to the same question".to_string(), more: "".to_string() },
         Command { name: "clear".to_string(), about: "Start a fresh chat".to_string(), more: "".to_string() },
