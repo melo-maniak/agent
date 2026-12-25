@@ -347,9 +347,17 @@ fn draw_status_strip(w: &mut ui_window::Window, app: &ui_sessions::Browser, dock
 
     // 2d. Open to-dos in the plan (opens the Plan popover)
     todos := app.plan_steps.len().saturating_sub(app.plan_done);
-    if todos > 0 && cx + gap + 64 < end_x {
+    // An open plan while Borg rests is an old one: he does not want to see it (12-25).
+    if todos > 0 && (app.running || !w.calm) && cx + gap + 64 < end_x {
         cx += gap;
-        plbl := if todos == 1 { "1 to-do".to_string() } else { f"{todos} to-dos" };
+        // "step 2 of 4: testing the browser": the step being worked on, else the first open one.
+        mut now: u64 = u64::MAX;
+        for i in app.plan_steps.len() { if app.plan_steps[i].status == ui_transcript::PLAN_IN_PROGRESS && now == u64::MAX { now = i; } }
+        for i in app.plan_steps.len() { if app.plan_steps[i].status == ui_transcript::PLAN_PENDING && now == u64::MAX { now = i; } }
+        plbl := if w.calm && now < app.plan_steps.len() {
+            full := f"step {now + 1} of {app.plan_steps.len()}: {app.plan_steps[now].content}";
+            ui_window::ellipsis(w, &full, (end_x - cx - 16).max(40).min(420), 13.0, 500.0)
+        } else if todos == 1 { "1 to-do".to_string() } else { f"{todos} to-dos" };
         pcol: u32 = 0xffb066;
         p_icon_w: i64 = 12;
         pw := (w.label_width_tabular(&plbl, 13.0, 500.0) ?? 64).min((end_x - cx - p_icon_w).max(0));
