@@ -10,7 +10,7 @@ use ui_window;
 // The turning 4D shape beside the status row. Every step has its own shape and colour:
 //   ready      silver  16-cell          listening  red     3,4-duoprism
 //   thinking   purple  Hopf rings       reading    green   24-cell
-//   writing    blue    5-cell           running    teal    2,3 torus knot (his order 12-25: both new)
+//   writing    blue    5-cell           running    teal    3,5 torus knot (his choice 12-25)
 //   speaking   orange  3-sphere
 pub const READY: u64 = 0;
 pub const THINK: u64 = 1;
@@ -130,14 +130,14 @@ fn shapes() -> []Shape {
             prism.push(a.cos()); prism.push(a.sin()); prism.push(b.cos()); prism.push(b.sin());
         }
     }
-    // One line that winds twice one way and three times the other before it meets itself.
+    // One line that winds three times one way and five times the other before it meets itself.
     mut knot := Shape { v: []f64(), e: []u64() };
     r := 0.76;
-    for i in 144 {
-        t := TAU * i.f64() / 144.0;
-        knot.v.push(r * (t * 2.0).cos()); knot.v.push(r * (t * 2.0).sin()); knot.v.push(r * (t * 3.0).cos()); knot.v.push(r * (t * 3.0).sin());
+    for i in 180 {
+        t := TAU * i.f64() / 180.0;
+        knot.v.push(r * (t * 3.0).cos()); knot.v.push(r * (t * 3.0).sin()); knot.v.push(r * (t * 5.0).cos()); knot.v.push(r * (t * 5.0).sin());
         knot.e.push(i);
-        knot.e.push((i + 1) % 144);
+        knot.e.push((i + 1) % 180);
     }
     mut hopf := Shape { v: []f64(), e: []u64() };
     for et in [0.45, 0.78, 1.1] {
