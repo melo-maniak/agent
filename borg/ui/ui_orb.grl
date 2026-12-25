@@ -30,9 +30,9 @@ pub fn name(step: u64) -> string {
     if step == SPEAK { return "borg-talking".to_string(); }
     words := if step == READ { ["borg-reading", "borgscanning", "borg-seeking", "borg-hunting"] }
     else if step == CODE { ["borgineering", "borg-coding", "borgcrafting", "borgbuilding"] }
-    else if step == RUN { ["borg-running", "borgomating", "borgerating", "borgizing"] }
+    else if step == RUN { ["borg-running", "borgerating", "borgizing"] }
     else { ["borging", "borgulating", "borgifying", "borgstorming"] };
-    words[(net_tunnel::wall_ms() / 20000 % 4).u64()].to_string()
+    words[net_tunnel::wall_ms() / 20000 % words.len()].to_string()
 }
 
 pub fn color(step: u64) -> u32 {

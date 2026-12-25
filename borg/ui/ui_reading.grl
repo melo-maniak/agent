@@ -355,6 +355,15 @@ fn append(rows: &mut []Row, w: &mut ui_window::Window, t: &ui_transcript::Transc
     }
 }
 
+// New lines in a change: they start with one plus.
+fn added_lines(b: &[u8]) -> u64 {
+    mut n: u64 = 0;
+    for i in b.len() {
+        if b[i] == 43 && (i == 0 || b[i - 1] == 10) && !(i + 2 < b.len() && b[i + 1] == 43 && b[i + 2] == 43) { n += 1; }
+    }
+    n
+}
+
 // What an action does, in plain words. Borg writes them as a comment on the first line of his command;
 // without one the kind of command is named. Empty when the title is plain already ("Read file").
 fn plain_words(msg: &ui_transcript::Message) -> string {
@@ -634,8 +643,10 @@ fn append_inner(rows: &mut []Row, w: &mut ui_window::Window, t: &ui_transcript::
                         mut n_queue: u64 = 0;
                         mut n_inact: u64 = 0;
                         mut tot_ms: u64 = 0;
+                        mut wrote: u64 = 0;
                         for gj in grp_start..grp_end {
                             gm := t.view(gj);
+                            if gm.language == "diff" { wrote += added_lines(gm.text.bytes()); }
                             if gm.status == borg_proto::TOOL_STATUS_FAILED { n_fail += 1; }
                             if gm.status == borg_proto::TOOL_STATUS_CANCELLED { n_canc += 1; }
                             if gm.status == borg_proto::TOOL_STATUS_RUNNING { n_run += 1; }
@@ -655,7 +666,7 @@ fn append_inner(rows: &mut []Row, w: &mut ui_window::Window, t: &ui_transcript::
                             else if n_fail > 0 { borg_proto::TOOL_STATUS_FAILED }
                             else if n_canc > 0 { borg_proto::TOOL_STATUS_CANCELLED }
                             else { borg_proto::TOOL_STATUS_SUCCEEDED };
-                        glbl := f"{n_act} actions";
+                        glbl := if wrote == 0 { f"{n_act} actions" } else if wrote == 1 { f"{n_act} actions  ·  wrote 1 line of code" } else { f"{n_act} actions  ·  wrote {wrote} lines of code" };
                         gmeta := ui_transcript::format_duration(tot_ms);
                         mut gscroll_hint := "".to_string();
                         if n_wait > 0 && n_run == 0 {
