@@ -1102,7 +1102,7 @@ fn table_columns(w: &mut ui_window::Window, b: &[u8], at: u64, width: i64) -> []
         if !is_md_table_sep(line) {
             cells := table_cells(line);
             for c in cells.len() {
-                cw := (w.label_width(&unmarked(&cells[c]), 14.0, if rows == 0 { 650.0 } else { 440.0 }) ?? 60) + 24;
+                cw := (w.label_width(&unmarked(&cells[c]), 15.5, if rows == 0 { 650.0 } else { 440.0 }) ?? 60) + 28;
                 if c < need.len() { need[c] = need[c].max(cw); } else if c < 12 { need.push(cw); }
             }
         }
