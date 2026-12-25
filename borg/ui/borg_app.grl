@@ -10,12 +10,16 @@ use process;
 // with its process number, and gone when that one is gone.
 // Piece 1: the Claude accounts. Every 15 s: who is in use, how much is used, and at the limit over to the other login.
 // Piece 2: the lists of Shards, run once and gone: `index`, `new <name>`, `order <folder> ...` (was shards.py).
+// Piece 4, first half: `ask <chat> <message id> <file>` sends a question and tells what comes back, a line of JSON each (was
+// BorgD.prompt); `follow <chat> <number>` tells the same about everything after that number, for the test.
 // Written to context/accounts.json: {"acct": line for the window, "switched": name or "", "raw": answer of `borg accounts`}.
 extern "C" lib "kernel32" fn OpenProcess(rights: u32, inherit: i32, id: u32) -> u64;
 extern "C" lib "kernel32" fn WaitForSingleObject(h: u64, ms: u32) -> u32;
 extern "C" lib "kernel32" fn CreateFileA(name: CStr, rights: u32, share: u32, safety: u64, how: u32, flags: u32, like: u64) -> u64;
 extern "C" lib "kernel32" fn WriteFile(h: u64, data: CPtr, n: u32, done: CMutPtr, over: u64) -> i32;
 extern "C" lib "kernel32" fn ReadFile(h: u64, data: CMutPtr, n: u32, done: CMutPtr, over: u64) -> i32;
+extern "C" lib "kernel32" fn PeekNamedPipe(h: u64, data: u64, n: u32, got: u64, waiting: CMutPtr, left: u64) -> i32;
+extern "C" lib "kernel32" fn GetStdHandle(which: u32) -> u64;
 extern "C" lib "kernel32" fn CloseHandle(h: u64) -> i32;
 extern "C" lib "kernel32" fn GetSystemTimeAsFileTime(out: CMutPtr);
 
@@ -328,8 +332,158 @@ fn new_project(wish: &str) {
     fs::create_dir(&dir).ignore();
 }
 
+// ---- talking to borgd ----
+fn u32_of(b: &[u8]) -> u32 { b[0].u32() | (b[1].u32() << 8) | (b[2].u32() << 16) | (b[3].u32() << 24) }
+
+fn parsed(b: &[u8]) -> json::Value? { match json::parse(b) { Ok(v) => Some(v), Err(_) => None } }
+
+// One call; the whole answer with its "result", or nothing when it was refused, dropped or too late. The pipe takes one caller at a time.
+fn call(method: &str, params: &str, wait_ms: u64) -> json::Value? {
+    line := f"{{\"id\": 1, \"method\": \"{method}\", \"params\": {params}}}\n";
+    end := host::now_ms() + wait_ms;
+    mut h: u64 = u64::MAX;
+    while h == u64::MAX {
+        h = unsafe { CreateFileA(PIPE.cstr(), 0xC0000000, 0, 0, 3, 0, 0) };
+        if h == u64::MAX { if host::now_ms() > end { return None; } host::sleep_ms(20); }
+    }
+    mut n := []u8[0; 4];
+    mut all := []u8();
+    mut room := []u8[0; 4096];
+    mut done := false;
+    unsafe {
+        _ := WriteFile(h, line.bytes().cptr(), line.len().u32(), n.cptr_mut(), 0);
+        while !done && host::now_ms() < end {
+            if PeekNamedPipe(h, 0, 0, 0, n.cptr_mut(), 0) == 0 { break; }
+            if u32_of(&n) == 0 { host::sleep_ms(3); continue; }
+            if ReadFile(h, room.cptr_mut(), 4096, n.cptr_mut(), 0) == 0 { break; }
+            for i in u32_of(&n).u64() { if room[i] == 10 { done = true; break; } all.push(room[i]); }
+        }
+        _ := CloseHandle(h);
+    }
+    doc := parsed(&all) ?? return None;
+    if doc.get("error").is_some() || doc.get("result").is_none() { return None; }
+    Some(doc)
+}
+
+fn history(sid: &str, how: &str) -> json::Value? {
+    doc := call("agent_mcp.call", f"{{\"session_id\": \"{sid}\", \"name\": \"query_history\", \"arguments\": {{{how}}}}}", 30000) ?? return None;
+    Some(r) := doc.get("result") else { return None; };
+    body := text(r, "content");
+    if body.len() == 0 { return parsed(b"{}"); }
+    parsed(body.bytes())
+}
+fn events(sid: &str, after: i64) -> json::Value? {
+    history(sid, f"\"start_sequence\": {after + 1}, \"limit\": 200, \"expand_payloads\": true, \"max_payload_bytes\": 262144")
+}
+
+// Is the chat working? A missed look counts as yes: one lost call must not drop an answer.
+fn working(sid: &str) -> bool {
+    doc := call("sessions.list", "{\"include_subagents\": false}", 30000) ?? return true;
+    Some(r) := doc.get("result") else { return true; };
+    Some(all) := r.as_array() else { return true; };
+    for s in all { if text(s, "session_id") == sid { if Some(b) := s.get("busy") { return b.as_bool() ?? false; } } }
+    false
+}
+
+fn out(line: &str) {
+    full := f"{line}\n";
+    mut n := []u8[0; 4];
+    unsafe { _ := WriteFile(GetStdHandle(0xFFFFFFF5), full.bytes().cptr(), full.len().u32(), n.cptr_mut(), 0); }
+}
+
+// Words and steps of one event of the chat; thinking is never told. Says whether there were words.
+fn tell(h: &json::Value, steps: bool) -> bool {
+    mut words := "".to_string();
+    mut lines := []string();
+    if Some(pv) := h.get("parts") { if Some(parts) := pv.as_array() { for p in parts {
+        kind := text(p, "type");
+        name := text(p, "tool_name");
+        if kind == "text" { words.append(&text(p, "text")); }
+        else if name == "SendUserMessage" || name == "send_user_message" {
+            if Ok(a) := json::parse(text(p, "arguments").bytes()) { words.append(&text(&a, "message")); }
+        }
+        if kind == "tool_use" && name != "send_user_message" {
+            lines.push(f"{{\"k\": \"tool\", \"id\": \"{escaped(&text(p, "call_id"))}\", \"name\": \"{escaped(&name)}\", \"args\": \"{escaped(&text(p, "arguments"))}\"}}");
+        } else if kind == "tool_output" {
+            mut bad := false;
+            if Some(e) := p.get("is_error") { bad = e.as_bool() ?? false; }
+            lines.push(f"{{\"k\": \"result\", \"id\": \"{escaped(&text(p, "call_id"))}\", \"failed\": {bad}}}");
+        }
+    } } }
+    mine := text(h, "actor") == "assistant" && words.len() > 0;
+    if mine { out(&f"{{\"k\": \"text\", \"v\": \"{escaped(&words)}\"}}"); }
+    if steps { for l in &lines { out(l); } }
+    mine
+}
+
+fn sequence(h: &json::Value) -> i64 { Some(x) := h.get("sequence") else { return 0; }; x.as_i64() ?? 0 }
+
+fn follow(sid: &str, from: i64) {
+    mut after := from;
+    while true {
+        Some(doc) := events(sid, after) else { out("{\"k\": \"missed\"}"); return; };
+        mut any := false;
+        if Some(hv) := doc.get("hits") { if Some(hits) := hv.as_array() { for h in hits { any = true; after = after.max(sequence(h)); _ := tell(h, true); } } }
+        if !any { break; }
+    }
+    out(&f"{{\"k\": \"end\", \"seq\": {after}}}");
+}
+
+// Asks, then reads the chat until it rests. Ends with a line "end", "silent" (nothing for 6 minutes, or 30 in all) or "failed".
+fn ask(sid: &str, id: &str, what: &str) {
+    // From the chat's own end: the number session.prompt gives runs ahead of it (12-22).
+    mut start: i64 = -1;
+    for _ in 3 {
+        if Some(doc) := history(sid, "\"newest_first\": true, \"limit\": 1") {
+            start = 0;
+            if Some(hv) := doc.get("hits") { if Some(hits) := hv.as_array() { for h in hits { start = start.max(sequence(h)); } } }
+            break;
+        }
+    }
+    if start < 0 { out("{\"k\": \"failed\", \"why\": \"no history\"}"); return; }
+    if call("session.prompt", f"{{\"session_id\": \"{sid}\", \"message_id\": \"{id}\", \"text\": \"{escaped(what)}\", \"attachments\": [], \"delivery\": \"queue\"}}", 30000).is_none() {
+        out("{\"k\": \"failed\", \"why\": \"not sent\"}"); return;
+    }
+    out(&f"{{\"k\": \"sent\", \"seq\": {start}}}");
+    wanted := what.bytes().trim().to_text_lossy();
+    begun := host::now_ms();
+    mut last := begun;
+    mut after := start;
+    mut mine := false;
+    mut said: u64 = 0;
+    while true {
+        host::sleep_ms(700);
+        mut empty := false;
+        if Some(doc) := events(sid, after) {
+            empty = true;
+            if Some(hv) := doc.get("hits") { if Some(hits) := hv.as_array() { for h in hits {
+                empty = false;
+                after = after.max(sequence(h));
+                last = host::now_ms();
+                if !mine && text(h, "actor") == "user" && text(h, "content").find(&wanted).is_some() { mine = true; }
+                // A stopped turn still finishing: its words are not the answer to this question.
+                if !mine { out("{\"k\": \"before\"}"); continue; }
+                if tell(h, true) { said += 1; }
+            } } }
+        }
+        now := host::now_ms();
+        if empty && now - begun > 3000 && !working(sid) { break; }
+        if now - last > 360000 || now - begun > 1800000 { out(&f"{{\"k\": \"silent\", \"s\": {(now - last) / 1000}}}"); return; }
+    }
+    // The last look can race the final words.
+    if said == 0 { if Some(doc) := events(sid, start) { if Some(hv) := doc.get("hits") { if Some(hits) := hv.as_array() { for h in hits { _ := tell(h, false); } } } } }
+    out("{\"k\": \"end\"}");
+}
+
 fn main() -> u64 {
     args := env::args();
+    if args.len() == 4 && args[1] == "follow" {
+        mut n: i64 = 0;
+        for c in args[3].bytes() { if c >= 48 && c <= 57 { n = n * 10 + (c - 48).i64(); } }
+        follow(&args[2], n);
+        return 0;
+    }
+    if args.len() == 5 && args[1] == "ask" { ask(&args[2], &args[3], &(fs::read(args[4].bytes()) ?? []u8()).to_text_lossy()); return 0; }
     if args.len() >= 2 && args[1] == "index" {
         // For the test: another transcript, other projects, another list.
         test := args.len() == 5;
