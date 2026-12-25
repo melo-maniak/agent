@@ -8,6 +8,7 @@ use json;
 // espeak-ng -> numbers -> the Kokoro model in onnxruntime -> audio, 24000 samples a second. Bit for bit the same as before.
 // borg-voice <folder with onnxruntime, espeak-ng and espeak-ng-data> <folder with the model and voices> <threads>
 // In:  {"id": 1, "text": "...", "voice": "bm_lewis", "speed": 1.0}; "sounds": true = only tell the sounds (test).
+// `borg-voice speak <the same three>` is the whole speaker, see speak() below.
 // Out: {"ready": true}, then for each job {"id", "sr", "n", "ms"} and n times 4 bytes, or {"id", "err"}. Ends with the app.
 extern "C" lib "kernel32" fn LoadLibraryA(name: CStr) -> u64;
 extern "C" lib "kernel32" fn GetProcAddress(lib_: u64, name: CStr) -> u64;
@@ -18,6 +19,20 @@ extern "C" lib "kernel32" fn DecodeSystemPointer(p: u64) -> CMutPtr;
 extern "C" lib "kernel32" fn GetStdHandle(which: u32) -> u64;
 extern "C" lib "kernel32" fn ReadFile(h: u64, data: CMutPtr, n: u32, done: CMutPtr, over: u64) -> i32;
 extern "C" lib "kernel32" as "WriteFile" fn write_at(h: u64, data: u64, n: u32, done: CMutPtr, over: u64) -> i32;
+extern "C" lib "kernel32" fn PeekNamedPipe(h: u64, data: u64, n: u32, got: u64, waiting: CMutPtr, left: u64) -> i32;
+extern "C" lib "kernel32" fn CreatePipe(read: CMutPtr, write: CMutPtr, safety: CPtr, n: u32) -> i32;
+extern "C" lib "kernel32" fn SetHandleInformation(h: u64, mask: u32, flags: u32) -> i32;
+extern "C" lib "kernel32" fn CreateProcessA(name: u64, line: CMutPtr, a: u64, b: u64, inherit: i32, flags: u32, env: u64, dir: u64, start: CPtr, out: CMutPtr) -> i32;
+extern "C" lib "kernel32" fn TerminateProcess(p: u64, code: u32) -> i32;
+extern "C" lib "kernel32" fn CloseHandle(h: u64) -> i32;
+extern "C" lib "winmm" fn waveOutOpen(out: CMutPtr, id: u32, format: CPtr, call: u64, me: u64, flags: u32) -> u32;
+extern "C" lib "winmm" fn waveOutPrepareHeader(h: u64, head: u64, n: u32) -> u32;
+extern "C" lib "winmm" fn waveOutUnprepareHeader(h: u64, head: u64, n: u32) -> u32;
+extern "C" lib "winmm" fn waveOutWrite(h: u64, head: u64, n: u32) -> u32;
+extern "C" lib "winmm" fn waveOutPause(h: u64) -> u32;
+extern "C" lib "winmm" fn waveOutRestart(h: u64) -> u32;
+extern "C" lib "winmm" fn waveOutReset(h: u64) -> u32;
+extern "C" lib "winmm" fn waveOutClose(h: u64) -> u32;
 extern "C" lib "kernel32" fn GetCurrentProcess() -> u64;
 extern "C" lib "kernel32" fn SetPriorityClass(p: u64, class: u32) -> i32;
 
@@ -390,8 +405,329 @@ fn load(parts: &str, model: &str, threads: i32) -> (Voice?, string) {
     (Some(v), "".to_string())
 }
 
+// ---- the speaker (was borg_core.Speaker): says sentences in order, makes the next ones while one plays ----
+// In, a line each: {"do": "say", "text"}; "stop" = silence at once, forget the rest; "pause" / "hold" {"on"} (hold = he is talking);
+//   "speed" {"v"}: what is not playing yet is made again; "voice" {"v"}; "got" {"seq", "file"}: the French sentence as a recording
+//   (16 bits, 24000 a second), without file = there is none; for tests "gain" {"v": 0} = plays silence, "tape" {"file"} = also into a file.
+// Out: "speaking" (a sentence starts), "done" (it ended), "spoken" (nothing left), "french" {"seq", "text"}: get me this one, "note".
+const FRENCH: &static str = " alors au aux avec bien bonjour c'est ce ces cette comme d'accord dans de des donc du elle est et faire fait il ils j'ai je la le les ma mais merci mes mon non nous on ou oui parce pas peux pour que qui sa salut ses son sur ta tes ton tous tout très tu un une veux voilà vous ";
+const ENGLISH: &static str = " a an and are be can do for have i in is it just my no not of on that the this to was what will with yes you your ";
+const ACCENTS: &static str = "àâçéèêëîïôûùœ";
+const LETTERS: &static str = "àâçéèêëîïôûùüÿœ'";
+const PIECE: u64 = 2400;            // samples in a tenth of a second
+const AHEAD: u64 = 4;               // pieces given to Windows in advance
+
+struct Line { seq: i64, text: string, french: bool, state: u64 = 0, speed: f64 = 1.0, sound: []i16 = [], at: u64 = 0, begun: bool = false }      // state 0 to make, 1 being made, 2 ready
+struct Child { process: u64 = 0, ask: u64 = 0, answer: u64 = 0, id: i64 = -1, need: u64 = 0, raw: []u8 = [], line: []u8 = [], tries: u64 = 0, up: bool = false }
+
+fn small(c: u32) -> u32 { if (c >= 65 && c <= 90) || (c >= 0xC0 && c <= 0xDE && c != 0xD7) { c + 32 } else if c == 0x152 { 0x153 } else { c } }
+fn has_word(all: &[u32], w: &[u32]) -> bool {
+    mut i: u64 = 0;
+    while i + w.len() + 1 < all.len() {
+        if all[i] == 32 && all[i + w.len() + 1] == 32 && all[i + 1..i + 1 + w.len()] == w[..] { return true; }
+        i += 1;
+    }
+    false
+}
+// French small words and accents against English small words, at least one French word.
+fn is_french(t: &[u32], fr: &[u32], en: &[u32]) -> bool {
+    letters := signs(LETTERS);
+    accents := signs(ACCENTS);
+    mut f: u64 = 0;
+    mut e: u64 = 0;
+    mut any := false;
+    mut word := []u32();
+    for i in t.len() + 1 {
+        c := if i < t.len() { small(t[i]) } else { 0 };
+        if within(c, &accents) { f += 2; }
+        if (c >= 97 && c <= 122) || within(c, &letters) { word.push(c); continue; }
+        if word.len() > 0 { if has_word(fr, &word) { f += 1; any = true; } if has_word(en, &word) { e += 1; } word = []; }
+    }
+    any && f >= 2 && f * 2 > e * 3
+}
+
+// Without signs that are not read; "Borg" is said like the end of "cyborg".
+fn spoken_text(t: &str) -> []u32 {
+    mut s := []u32();
+    for c in signs(t) { if !within(c, &signs("*_`#>[]")) { s.push(c); } }
+    s = stripped(&s);
+    mut out := []u32();
+    mut i: u64 = 0;
+    while i < s.len() {
+        edge := i == 0 || !((s[i - 1] >= 48 && s[i - 1] <= 57) || (small(s[i - 1]) >= 97 && small(s[i - 1]) <= 122) || s[i - 1] == 95 || s[i - 1] >= 0xC0);
+        if edge && i + 3 < s.len() && small(s[i]) == 98 && small(s[i + 1]) == 111 && small(s[i + 2]) == 114 && small(s[i + 3]) == 103 { add(&mut out, &signs("Bawg")); i += 4; continue; }
+        out.push(s[i]);
+        i += 1;
+    }
+    out
+}
+
+fn num(b: &[u8], at: u64, n: u64) -> u64 { mut v: u64 = 0; for i in n { v = v | (b[at + i].u64() << (8 * i)); } v }
+
+impl Child {
+    fn start(&mut self, exe: &str, parts: &str, model: &str, threads: &str) -> bool {
+        self.tries += 1;
+        mut safe := []u8[0; 24];
+        safe[0] = 24;
+        safe[16] = 1;
+        mut a := []u8[0; 8];
+        mut b := []u8[0; 8];
+        mut c := []u8[0; 8];
+        mut d := []u8[0; 8];
+        unsafe {
+            _ := CreatePipe(a.cptr_mut(), b.cptr_mut(), safe.cptr(), 0);      // its orders
+            _ := CreatePipe(c.cptr_mut(), d.cptr_mut(), safe.cptr(), 1048576);
+            _ := SetHandleInformation(num(&b, 0, 8), 1, 0);
+            _ := SetHandleInformation(num(&c, 0, 8), 1, 0);
+            _ := SetHandleInformation(GetStdHandle(0xFFFFFFF6), 1, 0);
+            _ := SetHandleInformation(GetStdHandle(0xFFFFFFF5), 1, 0);
+        }
+        mut start := []u8[0; 104];
+        start[0] = 104;
+        start[61] = 1;      // use these handles
+        for i in 8 { start[80 + i] = a[i]; start[88 + i] = d[i]; start[96 + i] = d[i]; }
+        mut line := f"\"{exe}\" \"{parts}\" \"{model}\" {threads}\0".bytes().to_vec();
+        mut done := []u8[0; 24];
+        good := unsafe { CreateProcessA(0, line.cptr_mut(), 0, 0, 1, 0x08000000, 0, 0, start.cptr(), done.cptr_mut()) != 0 };
+        unsafe { _ := CloseHandle(num(&a, 0, 8)); _ := CloseHandle(num(&d, 0, 8)); }
+        self.process = num(&done, 0, 8);
+        self.ask = num(&b, 0, 8);
+        self.answer = num(&c, 0, 8);
+        self.id = -1; self.need = 0; self.raw = []; self.line = []; self.up = false;
+        if good { unsafe { _ := CloseHandle(num(&done, 8, 8)); } }
+        good
+    }
+    fn end(&mut self) { unsafe { _ := TerminateProcess(self.process, 0); _ := CloseHandle(self.process); _ := CloseHandle(self.ask); _ := CloseHandle(self.answer); } self.process = 0; }
+}
+
+struct Out { h: u64 = 0, block: u64, first: u64 = 0, n: u64 = 0, ends: []bool = [], idle: u64 = 0, still: bool = false }      // a ring of AHEAD pieces
+
+impl Out {
+    fn head(&self, i: u64) -> u64 { self.block + i * 64 }
+    fn open(&mut self) -> bool {
+        mut format := []u8();
+        for (v, k) in [(1u64, 2u64), (1, 2), (24000, 4), (48000, 4), (2, 2), (16, 2), (0, 2)] { for i in k { format.push(((v >> (8 * i)) & 255).u8()); } }
+        mut h := []u8[0; 8];
+        if unsafe { waveOutOpen(h.cptr_mut(), 0xFFFFFFFF, format.cptr(), 0, 0, 0) } != 0 { return false; }
+        self.h = num(&h, 0, 8);
+        self.first = 0; self.n = 0; self.still = false;
+        true
+    }
+    fn close(&mut self) {
+        if self.h == 0 { return; }
+        unsafe {
+            _ := waveOutReset(self.h);
+            for i in self.n { _ := waveOutUnprepareHeader(self.h, self.head((self.first + i) % AHEAD), 48); }
+            _ := waveOutClose(self.h);
+        }
+        self.h = 0; self.n = 0; self.ends = [];
+    }
+    fn give(&mut self, s: &[i16], last: bool, gain: f64) -> bool {
+        i := (self.first + self.n) % AHEAD;
+        head := self.head(i);
+        data := self.block + 1024 + i * PIECE * 2;
+        for k in s.len() { v := if gain == 1.0 { s[k] } else { (s[k].f64() * gain).round().i64().i16() }; unsafe { from_exposed<i16>(data + k * 2).write(v); } }
+        for k in 8 { poke(head + k * 8, 0); }
+        poke(head, data);
+        poke(head + 8, s.len() * 2);
+        unsafe { if waveOutPrepareHeader(self.h, head, 48) != 0 || waveOutWrite(self.h, head, 48) != 0 { return false; } }
+        self.n += 1;
+        self.ends.push(last);
+        true
+    }
+    // Pieces that have been played; true for each that ended a sentence.
+    fn played(&mut self) -> u64 {
+        mut done: u64 = 0;
+        while self.n > 0 && (peek(self.head(self.first) + 24) & 1) == 1 {
+            unsafe { _ := waveOutUnprepareHeader(self.h, self.head(self.first), 48); }
+            self.first = (self.first + 1) % AHEAD;
+            self.n -= 1;
+            if self.ends.remove(0) { done += 1; }
+        }
+        done
+    }
+}
+
+fn speak(exe: &str, parts: &str, model: &str, threads: &str) {
+    from := unsafe { GetStdHandle(0xFFFFFFF6) };
+    fr := signs(FRENCH);
+    en := signs(ENGLISH);
+    mut child := Child { .. };
+    if !child.start(exe, parts, model, threads) { tell("{\"k\": \"failed\", \"why\": \"the voice does not start\"}"); return; }
+    mut out := Out { block: room(1024 + AHEAD * PIECE * 2), .. };
+    mut lines := []Line();
+    mut heard := []u8();
+    mut n := []u8[0; 4];
+    mut some := []u8[0; 65536];
+    mut next: i64 = 1;
+    mut talking := false;            // "spoken" is still to come
+    mut paused := false;
+    mut hold := false;
+    mut speed := 1.0;
+    mut voice := "bm_lewis".to_string();
+    mut gain := 1.0;
+    mut tape := []u8();
+    mut tape_to := "".to_string();
+    mut shut: u64 = 0;               // no sound device: when to try again, and how often it failed
+    mut fails: u64 = 0;
+    while true {
+        mut busy := false;
+        // ---- what the app says
+        if unsafe { PeekNamedPipe(from, 0, 0, 0, n.cptr_mut(), 0) } == 0 { break; }
+        if num(&n, 0, 4) > 0 {
+            if unsafe { ReadFile(from, some.cptr_mut(), 65536, n.cptr_mut(), 0) } == 0 { break; }
+            busy = true;
+            for i in num(&n, 0, 4) {
+                if some[i] != 10 { heard.push(some[i]); continue; }
+                e := match json::parse(&heard) { Ok(j) => j, Err(_) => { heard = []; continue; } };
+                heard = [];
+                word := |key: &str| -> string { Some(x) := e.get(key) else { return "".to_string(); }; Some(s) := x.as_str() else { return "".to_string(); }; s.to_string() };
+                value := |key: &str, other: f64| -> f64 { Some(x) := e.get(key) else { return other; }; x.as_f64() ?? other };
+                on := if Some(x) := e.get("on") { x.as_bool() ?? false } else { false };
+                what := word("do");
+                if what == "say" {
+                    t := spoken_text(&word("text"));
+                    if t.len() == 0 { tell("{\"k\": \"done\"}"); continue; }
+                    lines.push(Line { seq: next, text: text_of(&t), french: is_french(&t, &fr, &en), .. });
+                    next += 1;
+                    talking = true;
+                } else if what == "stop" {
+                    lines = [];
+                    talking = false;
+                    paused = false;
+                    if out.h != 0 { out.close(); }
+                } else if what == "pause" { paused = on; } else if what == "hold" { hold = on; }
+                else if what == "voice" { voice = word("v"); }
+                else if what == "gain" { gain = value("v", 1.0); }
+                else if what == "tape" {
+                    if tape_to.len() > 0 { fs::write(tape_to.bytes(), &tape).ignore(); tell("{\"k\": \"taped\"}"); }
+                    tape = [];
+                    tape_to = word("file");
+                } else if what == "speed" {
+                    speed = value("v", 1.0);
+                    for k in lines.len() { if !lines[k].begun && !lines[k].french && lines[k].state == 2 { lines[k].state = 0; lines[k].sound = []; } }
+                } else if what == "got" {
+                    seq := value("seq", 0.0).i64();
+                    raw := fs::read(word("file").bytes()) ?? []u8();
+                    for k in lines.len() {
+                        if lines[k].seq != seq || lines[k].state != 1 { continue; }
+                        mut sound := []i16();
+                        if Some(d) := raw.find(b"data") { mut at := d + 8; while at + 1 < raw.len() { v := num(&raw, at, 2).i64(); sound.push((if v >= 32768 { v - 65536 } else { v }).i16()); at += 2; } }
+                        lines[k].sound = sound;
+                        lines[k].state = 2;
+                    }
+                }
+            }
+        }
+        // ---- what the voice says
+        if child.process != 0 && unsafe { PeekNamedPipe(child.answer, 0, 0, 0, n.cptr_mut(), 0) } == 0 {
+            child.end();
+            for k in lines.len() { if lines[k].state == 1 && !lines[k].french { lines[k].state = 0; } }
+            tell("{\"k\": \"note\", \"v\": \"the voice stopped, starting it again\"}");
+            if child.tries >= 5 || !child.start(exe, parts, model, threads) { tell("{\"k\": \"failed\", \"why\": \"the voice keeps stopping\"}"); break; }
+        } else if num(&n, 0, 4) > 0 {
+            if unsafe { ReadFile(child.answer, some.cptr_mut(), 65536, n.cptr_mut(), 0) } != 0 {
+                busy = true;
+                mut i: u64 = 0;
+                got := num(&n, 0, 4);
+                while i < got {
+                    if child.need > 0 { part := child.need.min(got - i); for c in some[i..i + part] { child.raw.push(c); } child.need -= part; i += part; if child.need > 0 { break; } }
+                    else {
+                        c := some[i];
+                        i += 1;
+                        if c != 10 { child.line.push(c); continue; }
+                        j := match json::parse(&child.line) { Ok(j) => j, Err(_) => { child.line = []; continue; } };
+                        child.line = [];
+                        if j.get("ready").is_some() { child.up = true; continue; }
+                        child.raw = [];
+                        child.need = if Some(x) := j.get("n") { (x.as_i64() ?? 0).u64() * 4 } else { 0 };
+                        if child.need > 0 { continue; }
+                    }
+                    // a sentence is complete (or could not be made: then it is left out)
+                    for k in lines.len() {
+                        if lines[k].seq != child.id || lines[k].state != 1 { continue; }
+                        if lines[k].speed != speed { lines[k].state = 0; continue; }      // the arrows were used meanwhile
+                        mut sound := []i16();
+                        at := put(&child.raw);
+                        for s in child.raw.len() / 4 { sound.push((f32_at(at + s * 4).max(-1.0).min(1.0) * 32767.0).round().i64().i16()); }
+                        give(at);
+                        lines[k].sound = sound;
+                        lines[k].state = 2;
+                    }
+                    child.id = -1;
+                    child.raw = [];
+                }
+            }
+        }
+        // ---- the next sentence to make
+        for k in lines.len() {
+            if lines[k].state != 0 { continue; }
+            if lines[k].french {
+                lines[k].state = 1;
+                tell(f"{{\"k\": \"french\", \"seq\": {lines[k].seq}, \"text\": \"{quoted(&lines[k].text)}\"}}");
+            } else if child.up && child.id < 0 {
+                lines[k].state = 1;
+                lines[k].speed = speed;
+                child.id = lines[k].seq;
+                job := f"{{\"id\": {lines[k].seq}, \"text\": \"{quoted(&lines[k].text)}\", \"voice\": \"{quoted(&voice)}\", \"speed\": {hundredths(speed)}}}\n";
+                at := put(job.bytes());
+                unsafe { _ := write_at(child.ask, at, job.len().u32(), n.cptr_mut(), 0); }
+                give(at);
+            }
+        }
+        // ---- playing
+        now := host::now_ms();
+        if out.h != 0 {
+            for _ in out.played() { tell("{\"k\": \"done\"}"); }
+            quiet := paused || hold;
+            if quiet != out.still { out.still = quiet; unsafe { if quiet { _ := waveOutPause(out.h); } else { _ := waveOutRestart(out.h); } } }
+        }
+        while lines.len() > 0 && lines[0].state == 2 && !paused && !hold && now >= shut {
+            if out.h == 0 {
+                if !out.open() {
+                    fails += 1;
+                    shut = now + 300;
+                    if fails >= 5 { fails = 0; tell("{\"k\": \"note\", \"v\": \"no sound device, a sentence is left out\"}"); tell("{\"k\": \"done\"}"); _ := lines.remove(0); }
+                    break;
+                }
+                // Bluetooth speakers wake up late and eat the first syllable: 0.4 s of silence first
+                still := []i16[0; PIECE];
+                for _ in 4 { _ := out.give(&still, false, 1.0); if tape_to.len() > 0 { for _ in PIECE * 2 { tape.push(0); } } }
+            }
+            if out.n >= AHEAD { break; }
+            if !lines[0].begun { lines[0].begun = true; tell("{\"k\": \"speaking\"}"); }
+            a := lines[0].at;
+            b := (a + PIECE).min(lines[0].sound.len());
+            last := b >= lines[0].sound.len();
+            if a == b { tell("{\"k\": \"done\"}"); _ := lines.remove(0); continue; }
+            if !out.give(&lines[0].sound[a..b], last, gain) {      // the speaker is gone: on with this piece on the one that is there now
+                fails += 1;
+                for e in &out.ends { if e.* { tell("{\"k\": \"done\"}"); } }
+                out.close();
+                shut = now + 200;
+                if fails >= 5 { fails = 0; tell("{\"k\": \"note\", \"v\": \"the sound device refuses, a sentence is left out\"}"); tell("{\"k\": \"done\"}"); _ := lines.remove(0); }
+                break;
+            }
+            fails = 0;
+            if tape_to.len() > 0 { for v in &lines[0].sound[a..b] { w := v.i64(); tape.push((w & 255).u8()); tape.push(((w >> 8) & 255).u8()); } }
+            lines[0].at = b;
+            if last { _ := lines.remove(0); }
+        }
+        if out.n > 0 || lines.len() > 0 { out.idle = now; }
+        else {
+            if talking { talking = false; tell("{\"k\": \"spoken\"}"); }
+            if out.h != 0 && now - out.idle > 20000 { out.close(); }
+        }
+        if !busy { host::sleep_ms(if talking { 5 } else { 15 }); }
+    }
+    out.close();
+    if child.process != 0 { child.end(); }
+}
+fn hundredths(v: f64) -> string { n := (v * 1000.0).round().i64(); f"{n / 1000}.{if n % 1000 < 100 { "0" } else { "" }}{if n % 1000 < 10 { "0" } else { "" }}{n % 1000}" }
+
 fn main() -> u64 {
     args := env::args();
+    if args.len() >= 5 && args[1] == "speak" { speak(&args[0], &args[2], &args[3], &args[4]); return 0; }
     if args.len() < 4 { println("borg-voice <parts> <model> <threads>"); return 2; }
     unsafe { _ := SetPriorityClass(GetCurrentProcess(), 0x4000); }      // the window and the sound go first
     mut threads: i32 = 0;
