@@ -1,0 +1,187 @@
+module borg_app;
+use borg_paths;
+use env;
+use fs;
+use host;
+use json;
+use process;
+
+// The sphere app's logic, moved here piece by piece from borg_ui.py (his order, 12-25). No window. Started by the Python app
+// with its process number, and gone when that one is gone.
+// Piece 1: the Claude accounts. Every 15 s: who is in use, how much is used, and at the limit over to the other login.
+// Written to context/accounts.json: {"acct": line for the window, "switched": name or "", "raw": answer of `borg accounts`}.
+extern "C" lib "kernel32" fn OpenProcess(rights: u32, inherit: i32, id: u32) -> u64;
+extern "C" lib "kernel32" fn WaitForSingleObject(h: u64, ms: u32) -> u32;
+extern "C" lib "kernel32" fn CreateFileA(name: CStr, rights: u32, share: u32, safety: u64, how: u32, flags: u32, like: u64) -> u64;
+extern "C" lib "kernel32" fn WriteFile(h: u64, data: CPtr, n: u32, done: CMutPtr, over: u64) -> i32;
+extern "C" lib "kernel32" fn ReadFile(h: u64, data: CMutPtr, n: u32, done: CMutPtr, over: u64) -> i32;
+extern "C" lib "kernel32" fn CloseHandle(h: u64) -> i32;
+extern "C" lib "kernel32" fn GetSystemTimeAsFileTime(out: CMutPtr);
+
+const PIPE: &static str = "\\\\.\\pipe\\borg-path-3df66c5980fa36eb\0";      // as in borgd_client.py
+
+struct Login { name: string, active: bool, five: f64 = -1.0, week: f64 = -1.0 }      // used, 0 to 100; -1 = not known
+struct Rules { at: f64 = 80.0, week_left: f64 = 10.0, week_at: f64 = 1.0, names: [](string, string) = [] }
+
+fn file(name: &str) -> []u8 { fs::join(&fs::join(&borg_paths::home(), b"Borg").bytes, name.bytes()).bytes }
+fn text(v: &json::Value, key: &str) -> string { Some(x) := v.get(key) else { return "".to_string(); }; (x.as_str() ?? "").to_string() }
+fn number(v: &json::Value, key: &str, other: f64) -> f64 { Some(x) := v.get(key) else { return other; }; x.as_f64() ?? other }
+
+fn rules(raw: &[u8]) -> Rules {
+    mut r := Rules { .. };
+    doc := match json::parse(raw) { Ok(v) => v, Err(_) => { return r; } };
+    r.at = number(&doc, "switch_at_5h", 80.0);
+    r.week_left = number(&doc, "min_weekly_left", 10.0);
+    r.week_at = number(&doc, "weekly_switch_at", 1.0);
+    if Some(n) := doc.get("account_names") {
+        for key in ["default", "second"] { v := text(n, key); if v.len() > 0 { r.names.push((key.to_string(), v)); } }
+    }
+    r
+}
+
+fn logins(raw: &[u8]) -> []Login {
+    mut out := []Login();
+    doc := match json::parse(raw) { Ok(v) => v, Err(_) => { return out; } };
+    Some(lv) := doc.get("lanes") else { return out; };
+    Some(lanes) := lv.as_array() else { return out; };
+    for lane in lanes {
+        if text(lane, "lane") != "claude" && text(lane, "provider") != "claude" { continue; }
+        Some(av) := lane.get("accounts") else { continue; };
+        Some(accounts) := av.as_array() else { continue; };
+        for a in accounts {
+            mut l := Login { name: text(a, "name"), active: false, .. };
+            if Some(x) := a.get("active") { l.active = x.as_bool() ?? false; }
+            if Some(u) := a.get("usage") {
+                if Some(wv) := u.get("windows") {
+                    if Some(windows) := wv.as_array() {
+                        for w in windows {
+                            label := text(w, "label");
+                            if label.starts_with("5") { l.five = number(w, "used_percent", -1.0); }
+                            else if label == "Weekly" || label == "week" || label == "weekly" || label == "Week" { l.week = number(w, "used_percent", -1.0); }
+                        }
+                    }
+                }
+            }
+            out.push(l);
+        }
+        break;
+    }
+    out
+}
+
+// "Cyberchrome 1 · 5h 97% used · week 57%", used from 0 to 100 (his way, 12-24).
+fn line(all: &[Login], r: &Rules) -> string {
+    for l in all {
+        if !l.active { continue; }
+        mut out := l.name.to_string();
+        for n in &r.names { if n.0 == l.name { out = n.1.to_string(); } }
+        if l.five >= 0.0 { out.append(&(if l.five < 99.5 { f" · 5h {even(l.five)}% used" } else { " · 5h full".to_string() })); }
+        if l.week >= 0.0 { out.append(&(if l.week < 99.5 { f" · week {even(l.week)}%" } else { " · week full".to_string() })); }
+        return out;
+    }
+    "".to_string()
+}
+
+// Rounds like Python: a half goes to the even number.
+fn even(v: f64) -> i64 {
+    low := v.floor();
+    if v - low == 0.5 { n := low.i64(); return if n % 2 == 0 { n } else { n + 1 }; }
+    (v + 0.5).floor().i64()
+}
+
+// The login to go to when the one in use is at its limit; nothing when the other one is full too.
+fn next_login(all: &[Login], r: &Rules) -> string {
+    mut full := false;
+    for l in all { if l.active { full = l.five >= 0.0 && (l.five >= r.at || (l.week >= 0.0 && 100.0 - l.week <= r.week_at)); } }
+    mut best := "".to_string();
+    mut least := 1000.0;
+    if !full { return best; }
+    for l in all {
+        if l.active || l.five < 0.0 || l.week < 0.0 || l.five >= r.at || 100.0 - l.week <= r.week_left { continue; }
+        if l.five < least { least = l.five; best = l.name.to_string(); }
+    }
+    best
+}
+
+fn now_s() -> u64 {
+    mut b := []u8[0; 8];
+    unsafe { GetSystemTimeAsFileTime(b.cptr_mut()); }
+    mut v: u64 = 0;
+    for i in 8 { v = v | (b[i].u64() << (8 * i)); }
+    v / 10_000_000 - 11_644_473_600
+}
+
+// Asks borgd for fresh numbers of one login; the pipe takes one caller at a time, so knock a few times.
+fn refresh(name: &str) {
+    ask := f"{{\"id\": 1, \"method\": \"usage.fetch\", \"params\": {{\"lane\": \"claude\", \"account\": \"{name}\"}}}}\n";
+    for _ in 60 {
+        h := unsafe { CreateFileA(PIPE.cstr(), 0xC0000000, 0, 0, 3, 0, 0) };
+        if h == u64::MAX { host::sleep_ms(50); continue; }
+        mut n := []u8[0; 4];
+        mut b := []u8[0; 4096];
+        unsafe {
+            _ := WriteFile(h, ask.bytes().cptr(), ask.len().u32(), n.cptr_mut(), 0);
+            _ := ReadFile(h, b.cptr_mut(), 4096, n.cptr_mut(), 0);
+            _ := CloseHandle(h);
+        }
+        return;
+    }
+}
+
+fn borg(args: &[&str]) -> []u8 {
+    mut argv := [][]u8();
+    argv.push(fs::join(&borg_paths::home(), b"AppData/Local/Borg/bin/borg.exe").bytes);
+    for a in args { argv.push(a.bytes().to_vec()); }
+    out := process::run(&argv) ?? return []u8();
+    out.out().to_vec()
+}
+
+fn quoted(s: &str) -> string {
+    mut out := []u8();
+    for c in s.bytes() { if c == 34 || c == 92 { out.push(92); } if c >= 32 { out.push(c); } }
+    out.to_text_lossy()
+}
+
+fn main() -> u64 {
+    args := env::args();
+    // For the test: what would be shown and done with this answer and these settings.
+    if args.len() == 4 && args[1] == "try" {
+        raw := fs::read(args[2].bytes()) ?? []u8();
+        r := rules(&(fs::read(args[3].bytes()) ?? []u8()));
+        all := logins(&raw);
+        println(line(&all, &r));
+        println(next_login(&all, &r));
+        return 0;
+    }
+    if args.len() < 2 { println("borg-app <process number of the sphere app>"); return 2; }
+    mut id: u32 = 0;
+    for c in args[1].bytes() { if c >= 48 && c <= 57 { id = id * 10 + (c - 48).u32(); } }
+    app := unsafe { OpenProcess(0x100000, 0, id) };
+    if app == 0 { return 2; }
+    mut fresh: u64 = 0;
+    while true {
+        if now_s() - fresh >= 120 {
+            fresh = now_s();
+            for l in logins(&borg(&["accounts", "--json"])) { if l.five >= 0.0 || l.week >= 0.0 { refresh(&l.name); } }
+        }
+        mut raw := borg(&["accounts", "--json"]);
+        mut all := logins(&raw);
+        if all.len() > 0 {
+            r := rules(&(fs::read(&file("config.json")) ?? []u8()));
+            // His own choice holds for half an hour (context/account_manual.txt: until when).
+            mut hold: u64 = 0;
+            for c in fs::read(&file("context/account_manual.txt")) ?? []u8() { if c >= 48 && c <= 57 { hold = hold * 10 + (c - 48).u64(); } else { break; } }
+            to := if now_s() < hold { "".to_string() } else { next_login(&all, &r) };
+            if to.len() > 0 {
+                _ := borg(&["accounts", "use", "claude", &to]);
+                again := borg(&["accounts", "--json"]);
+                if logins(&again).len() > 0 { raw = again; all = logins(&raw); }
+            }
+            out := f"{{\"acct\": \"{quoted(&line(&all, &r))}\", \"switched\": \"{quoted(&to)}\", \"raw\": {raw.trim().to_text_lossy()}}}";
+            fs::write(&file("context/accounts.tmp"), out.bytes()).ignore();
+            fs::rename(&file("context/accounts.tmp"), &file("context/accounts.json")).ignore();
+        }
+        if unsafe { WaitForSingleObject(app, 15000) } == 0 { return 0; }
+    }
+    0
+}
