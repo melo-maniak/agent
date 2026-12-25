@@ -9,6 +9,7 @@ use process;
 // The sphere app's logic, moved here piece by piece from borg_ui.py (his order, 12-25). No window. Started by the Python app
 // with its process number, and gone when that one is gone.
 // Piece 1: the Claude accounts. Every 15 s: who is in use, how much is used, and at the limit over to the other login.
+// Piece 2: the lists of Shards, run once and gone: `index`, `new <name>`, `order <folder> ...` (was shards.py).
 // Written to context/accounts.json: {"acct": line for the window, "switched": name or "", "raw": answer of `borg accounts`}.
 extern "C" lib "kernel32" fn OpenProcess(rights: u32, inherit: i32, id: u32) -> u64;
 extern "C" lib "kernel32" fn WaitForSingleObject(h: u64, ms: u32) -> u32;
@@ -142,8 +143,202 @@ fn quoted(s: &str) -> string {
     out.to_text_lossy()
 }
 
+// ---- Shards: past chats out of context/borg_transcript.md, a new chat after 40 quiet minutes ----
+struct Turn { mins: i64, said: string }
+struct Heading { at: u64, next: u64, mins: i64 }
+
+fn digits(b: &[u8], at: u64, n: u64) -> i64? {
+    mut v: i64 = 0;
+    for i in at..at + n { if i >= b.len() || b[i] < 48 || b[i] > 57 { return None; } v = v * 10 + (b[i] - 48).i64(); }
+    Some(v)
+}
+
+// "2026-12-25 14:01" as minutes since 1970 on his clock.
+fn minutes(b: &[u8]) -> i64? {
+    if b.len() != 16 || b[4] != 45 || b[7] != 45 || b[10] != 32 || b[13] != 58 { return None; }
+    y0 := digits(b, 0, 4) ?? return None;
+    m := digits(b, 5, 2) ?? return None;
+    d := digits(b, 8, 2) ?? return None;
+    h := digits(b, 11, 2) ?? return None;
+    n := digits(b, 14, 2) ?? return None;
+    if m < 1 || m > 12 || d < 1 || d > 31 || h > 23 || n > 59 { return None; }
+    y := if m <= 2 { y0 - 1 } else { y0 };
+    era := y / 400;
+    yoe := y - era * 400;
+    doy := (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    days := era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+    Some((days * 24 + h) * 60 + n)
+}
+
+// The lines "## date time" of a chat file.
+fn headings(b: &[u8]) -> []Heading {
+    mut out := []Heading();
+    mut at: u64 = 0;
+    while at < b.len() {
+        mut end := at;
+        while end < b.len() && b[end] != 10 { end += 1; }
+        if b[at..end].starts_with(b"## ") { if Some(m) := minutes(b[at + 3..end].trim()) { out.push(Heading { at, next: (end + 1).min(b.len()), mins: m }); } }
+        at = end + 1;
+    }
+    out
+}
+
+fn letters(s: &str, most: u64) -> string {
+    b := s.bytes();
+    mut n: u64 = 0;
+    for i in b.len() { if (b[i] & 0xc0) != 0x80 { if n == most { return b[..i].to_text_lossy(); } n += 1; } }
+    s.to_string()
+}
+fn length(s: &str) -> u64 { mut n: u64 = 0; for c in s.bytes() { if (c & 0xc0) != 0x80 { n += 1; } } n }
+
+// Which project each minute was filed under: context/projects/<name>/**/chats/*.md.
+fn filed(dir: &[u8], name: &str, deep: u64, out: &mut [](i64, string)) {
+    for n in fs::list_dir(dir) ?? [][]u8() {
+        p := fs::join(dir, &n).bytes;
+        md := fs::metadata(&p) ?? continue;
+        if !md.is_dir() || n.starts_with(b".") { continue; }
+        if n[..] == b"chats"[..] {
+            for f in fs::list_dir(&p) ?? [][]u8() {
+                if !f.ends_with(b".md") { continue; }
+                for h in headings(&(fs::read(&fs::join(&p, &f).bytes) ?? []u8())) { out.push((h.mins, name.to_string())); }
+            }
+        } else if deep < 3 { filed(&p, name, deep + 1, out); }
+    }
+}
+
+fn escaped(s: &str) -> string {
+    mut out := []u8();
+    hex := b"0123456789abcdef";
+    for c in s.bytes() {
+        if c == 34 || c == 92 { out.push(92); out.push(c); }
+        else if c < 32 { for x in b"\\u00" { out.push(x); } out.push(hex[(c >> 4).u64()]); out.push(hex[(c & 15).u64()]); }
+        else { out.push(c); }
+    }
+    out.to_text_lossy()
+}
+
+fn index(b: &[u8], projects: &[u8]) -> string {
+    heads := headings(b);
+    mut turns := []Turn();
+    for i in heads.len() {
+        end := if i + 1 < heads.len() { heads[i + 1].at } else { b.len() };
+        part := b[heads[i].next..end];
+        mut said := "".to_string();
+        if Some(u) := part.find("**User:**") {
+            // the first words after the mark, on that line or below it
+            mut s := u + 9;
+            while s < part.len() && (part[s] == 32 || part[s] == 10 || part[s] == 13 || part[s] == 9) { s += 1; }
+            mut e := s;
+            while e < part.len() && part[e] != 10 { e += 1; }
+            said = part[s..e].trim().to_text_lossy();
+        }
+        turns.push(Turn { mins: heads[i].mins, said });
+    }
+    mut where := [](i64, string)();
+    for n in fs::list_dir(projects) ?? [][]u8() {
+        p := fs::join(projects, &n).bytes;
+        md := fs::metadata(&p) ?? continue;
+        if md.is_dir() { filed(&p, &(if n[..] == b"thesis"[..] { "Thesis".to_string() } else { n.to_text_lossy() }), 0, &mut where); }
+    }
+    mut rows := []string();
+    mut from: u64 = 0;
+    for i in turns.len() {
+        if i + 1 < turns.len() && turns[i + 1].mins - turns[i].mins <= 40 { continue; }
+        chat := &turns[from..i + 1];
+        from = i + 1;
+        mut title := chat[0].said.to_string();
+        for t in chat { if length(&t.said) > 12 { title = t.said.to_string(); break; } }
+        if title.len() == 0 { title = "(voice chat)".to_string(); }
+        mut sum := "".to_string();
+        for k in chat.len().min(3) { if chat[k].said.len() > 0 { if sum.len() > 0 { sum.append(" / "); } sum.append(&letters(&chat[k].said, 80)); } }
+        // The project most of its messages were filed under. Not filed anywhere: general talk.
+        mut votes := [](string, u64)();
+        for w in &where {
+            mut hit := false;
+            for t in chat { if t.mins == w.0 { hit = true; } }
+            if !hit { continue; }
+            mut known := false;
+            for v in votes.len() { if votes[v].0 == w.1 { n := votes[v].1 + 1; votes[v] = (w.1.to_string(), n); known = true; } }
+            if !known { votes.push((w.1.to_string(), 1)); }
+        }
+        mut proj := "General".to_string();
+        mut most: u64 = 0;
+        for v in &votes { if v.1 > most { most = v.1; proj = v.0.to_string(); } }
+        rows.push(f"{{\"mins\": {chat[0].mins}, \"title\": \"{escaped(&letters(&title, 60))}\", \"n\": {chat.len()}, \"proj\": \"{escaped(&proj)}\", \"summary\": \"{escaped(&sum)}\"}}");
+    }
+    mut out := "[".to_string();
+    for i in rows.len() { if i > 0 { out.append(", "); } out.append(&rows[rows.len() - 1 - i]); }
+    out.append("]");
+    out
+}
+
+fn replace(path: &[u8], what: &str) {
+    mut tmp := path.to_vec();
+    for c in b".tmp" { tmp.push(c); }
+    fs::write(&tmp, what.bytes()).ignore();
+    fs::rename(&tmp, path).ignore();
+}
+
+// shards_layout.json: his order of the folders and the colours of the ones he made.
+fn layout(order: []string, name: &str) {
+    path := file("context/shards_layout.json");
+    mut names := []string();
+    mut colours := [](string, string)();
+    if Ok(doc) := json::parse(&(fs::read(&path) ?? []u8())) {
+        if Some(o) := doc.get("order") { if Some(list) := o.as_array() { for x in list { if Some(s) := x.as_str() { names.push(s.to_string()); } } } }
+        if Some(c) := doc.get("colors") { if Some(all) := c.as_object() { for m in all { if Some(s) := m.value.as_str() { colours.push((m.key.to_string(), s.to_string())); } } } }
+    }
+    if order.len() > 0 { names = order; }
+    if name.len() > 0 {
+        spare := ["#ff5c8a", "#2ec4d6", "#ffd23f", "#a3e635", "#f97316", "#e879f9", "#60a5fa", "#fb7185"];
+        mut pick := spare[colours.len() % spare.len()].to_string();
+        for s in spare { mut used := false; for c in &colours { if c.1 == s { used = true; } } if !used { pick = s.to_string(); break; } }
+        colours.push((name.to_string(), pick));
+    }
+    mut out := "{\n \"order\": [".to_string();
+    for i in names.len() { out.append(&f"{if i > 0 { "," } else { "" }}\n  \"{escaped(&names[i])}\""); }
+    out.append(if names.len() > 0 { "\n ],\n \"colors\": {" } else { "],\n \"colors\": {" });
+    for i in colours.len() { out.append(&f"{if i > 0 { "," } else { "" }}\n  \"{escaped(&colours[i].0)}\": \"{escaped(&colours[i].1)}\""); }
+    out.append(if colours.len() > 0 { "\n }\n}" } else { "}\n}" });
+    replace(&path, &out);
+}
+
+// A new folder from the + in Shards, with its colour, and its topic so chats can be filed there.
+fn new_project(wish: &str) {
+    mut clean := []u8();
+    for c in wish.bytes() { if c >= 32 && b"<>:\"/\\|?*".find(&[c]).is_none() { clean.push(c); } }
+    name := letters(&clean.trim().to_text_lossy(), 40).bytes().trim().to_text_lossy();
+    dir := fs::join(&file("context/projects"), name.bytes()).bytes;
+    there := match fs::metadata(&dir) { Ok(_) => true, Err(_) => false };
+    if name.len() == 0 || there { return; }
+    layout([]string(), &name);
+    topics := file("context/projects/topics.json");
+    raw := fs::read(&topics) ?? []u8();
+    mut low := []u8();
+    for c in name.bytes() { low.push(if c >= 65 && c <= 90 { c + 32 } else { c }); }
+    if Ok(doc) := json::parse(&raw) {
+        if doc.get(&low.to_text_lossy()).is_none() {
+            // Added as text before the last bracket: the rest of the file stays letter for letter.
+            mut end := raw.len();
+            while end > 0 && raw[end - 1] != 125 { end -= 1; }
+            head := raw[..end.max(1) - 1].trim();
+            replace(&topics, &f"{head.to_text_lossy()},\n \"{escaped(&low.to_text_lossy())}\": \"{escaped(&name)}\"\n}}");
+        }
+    }
+    fs::create_dir(&dir).ignore();
+}
+
 fn main() -> u64 {
     args := env::args();
+    if args.len() >= 2 && args[1] == "index" {
+        // For the test: another transcript, other projects, another list.
+        test := args.len() == 5;
+        out := index(&(fs::read(&(if test { args[2].bytes().to_vec() } else { file("context/borg_transcript.md") })) ?? []u8()), &(if test { args[3].bytes().to_vec() } else { file("context/projects") }));
+        replace(&(if test { args[4].bytes().to_vec() } else { file("context/shards_chats.json") }), &out);
+        return 0;
+    }
+    if args.len() == 3 && args[1] == "new" { new_project(&args[2]); return 0; }
+    if args.len() >= 3 && args[1] == "order" { mut names := []string(); for i in 2..args.len() { names.push(args[i].to_string()); } layout(names, ""); return 0; }
     // For the test: what would be shown and done with this answer and these settings.
     if args.len() == 4 && args[1] == "try" {
         raw := fs::read(args[2].bytes()) ?? []u8();

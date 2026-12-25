@@ -322,10 +322,9 @@ fn number(v: &json::Value, key: &str) -> i64 {
     x.as_i64() ?? 0
 }
 
-fn python(args: [][]u8) {
+fn lists(args: [][]u8) {
     mut argv := [][]u8();
-    argv.push(fs::join(&root(), b".venv/Scripts/pythonw.exe").bytes);
-    argv.push(fs::join(&root(), b"shards.py").bytes);
+    argv.push(fs::join(&root(), b"app/bin/borg-app.exe").bytes);
     for a in args { argv.push(a); }
     start(argv);
 }
@@ -420,7 +419,7 @@ impl Pane {
         for f in old { self.folders.push(f); }
     }
 
-    // Chats by voice, summed up by shards.py --index.
+    // Chats by voice, summed up by borg-app.exe index.
     fn read_chats(&mut self) {
         raw := fs::read(&fs::join(&root(), b"context/shards_chats.json").bytes) ?? return;
         if raw[..] == self.chats_raw[..] { return; }
@@ -498,7 +497,7 @@ impl Pane {
             self.scroll = 0;
             self.scroll_f = 0.0;
             self.refresh();
-            python([b"--index".to_vec()]);
+            lists([b"index".to_vec()]);
         }
         self.typing = TYPE_NONE;
         self.shown = !self.shown;
@@ -558,7 +557,7 @@ impl Pane {
             if self.typing == TYPE_SEARCH { self.query = "".to_string(); self.size_groups(off); }
             self.typing = TYPE_NONE;
         } else if code == 40 {
-            if self.typing == TYPE_NAME && self.name.trim().len() > 0 { python([b"--new".to_vec(), self.name.trim().bytes().to_vec()]); }
+            if self.typing == TYPE_NAME && self.name.trim().len() > 0 { lists([b"new".to_vec(), self.name.trim().bytes().to_vec()]); }
             self.typing = TYPE_NONE;
         } else if code == 42 {
             mut b := (if self.typing == TYPE_SEARCH { self.query.bytes() } else { self.name.bytes() }).to_vec();
@@ -626,9 +625,9 @@ impl Pane {
         if !self.dragged { self.open_folder(at); return; }
         self.dragged = false;
         mut args := [][]u8();
-        args.push(b"--order".to_vec());
+        args.push(b"order".to_vec());
         for f in &self.folders { args.push(f.label.bytes().to_vec()); }
-        python(args);
+        lists(args);
     }
 
     // One folder open at a time; it glides to the top while it unrolls.
