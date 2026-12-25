@@ -1257,7 +1257,7 @@ impl Composer {
             }
             if focused && i == focus && !app.pending {
                 cursor := (ui_edit::caret_x(l, caret) / s).round().i64();
-                w.card(rect(tx + cursor - 2, y + 2, 2, 18), 1.0, 2.0, 0.0, caret_col, 1.0, caret_col, 1.0, 0, 0.0);
+                w.card(rect(tx + cursor + 1, y + 2, 2, 18), 1.0, 2.0, 0.0, caret_col, 1.0, caret_col, 1.0, 0, 0.0);
                 w.input_area(tx, y, tw_max, cursor);
             }
         }
