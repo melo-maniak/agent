@@ -3014,7 +3014,7 @@ impl Core {
         if self.sign.gone && self.sign.tries < 5 { tries := self.sign.tries + 1; self.sign.shut(); self.sign = launch(f"\"{self.exe()}\" badge {9879 + self.off}", tries); }
         raw := fs::read(&file("context/accounts.json")) ?? return;
         doc := parsed(&raw) ?? return;
-        self.acct = text(&doc, "line");
+        self.acct = text(&doc, "acct");
         mut five := -1.0;
         mut hit := "".to_string();
         mut back := "".to_string();
