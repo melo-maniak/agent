@@ -12,6 +12,8 @@ use process;
 // Piece 2: the lists of Shards, run once and gone: `index`, `new <name>`, `order <folder> ...` (was shards.py).
 // Piece 4, first half: `ask <chat> <message id> <file>` sends a question and tells what comes back, a line of JSON each (was
 // BorgD.prompt); `follow <chat> <number>` tells the same about everything after that number, for the test.
+// Second half: `watch` looks at the chat every second while the app itself is not asking (busy_now and _typed_voice), `steer`
+// puts words into a running answer.
 // Written to context/accounts.json: {"acct": line for the window, "switched": name or "", "raw": answer of `borg accounts`}.
 extern "C" lib "kernel32" fn OpenProcess(rights: u32, inherit: i32, id: u32) -> u64;
 extern "C" lib "kernel32" fn WaitForSingleObject(h: u64, ms: u32) -> u32;
@@ -376,14 +378,16 @@ fn events(sid: &str, after: i64) -> json::Value? {
     history(sid, f"\"start_sequence\": {after + 1}, \"limit\": 200, \"expand_payloads\": true, \"max_payload_bytes\": 262144")
 }
 
-// Is the chat working? A missed look counts as yes: one lost call must not drop an answer.
-fn working(sid: &str) -> bool {
-    doc := call("sessions.list", "{\"include_subagents\": false}", 30000) ?? return true;
-    Some(r) := doc.get("result") else { return true; };
-    Some(all) := r.as_array() else { return true; };
-    for s in all { if text(s, "session_id") == sid { if Some(b) := s.get("busy") { return b.as_bool() ?? false; } } }
-    false
+// Is the chat working? None = the look was missed.
+fn look(sid: &str, wait_ms: u64) -> bool? {
+    doc := call("sessions.list", "{\"include_subagents\": false}", wait_ms) ?? return None;
+    Some(r) := doc.get("result") else { return None; };
+    Some(all) := r.as_array() else { return None; };
+    for s in all { if text(s, "session_id") == sid { if Some(b) := s.get("busy") { return Some(b.as_bool() ?? false); } } }
+    Some(false)
 }
+// A missed look counts as yes: one lost call must not drop an answer.
+fn working(sid: &str) -> bool { look(sid, 30000) ?? true }
 
 fn out(line: &str) {
     full := f"{line}\n";
@@ -417,6 +421,102 @@ fn tell(h: &json::Value, steps: bool) -> bool {
 }
 
 fn sequence(h: &json::Value) -> i64 { Some(x) := h.get("sequence") else { return 0; }; x.as_i64() ?? 0 }
+
+// All words of one event of the chat, without thinking and steps.
+fn words_of(h: &json::Value) -> string {
+    mut words := "".to_string();
+    if Some(pv) := h.get("parts") { if Some(parts) := pv.as_array() { for p in parts {
+        name := text(p, "tool_name");
+        if text(p, "type") == "text" { words.append(&text(p, "text")); }
+        else if name == "SendUserMessage" || name == "send_user_message" { if Some(a) := parsed(text(p, "arguments").bytes()) { words.append(&text(&a, "message")); } }
+    } } }
+    words
+}
+
+// Answers to what he typed in the window are read aloud; the ones to messages of the app itself are not (the app does that).
+fn voice(h: &json::Value, typed: bool) -> bool {
+    actor := text(h, "actor");
+    if actor == "user" {
+        said := text(h, "content");
+        if said.len() == 0 { return typed; }
+        start := said.bytes().trim().to_text_lossy();
+        for not in ["[Now:", "[peer message", "[Automatic", "[Job done", "[Finish guard", "[guide]", "Continue working toward the active session goal"] {
+            if start.starts_with(not) { return false; }
+        }
+        return true;
+    }
+    if actor == "assistant" && typed {
+        words := words_of(h);
+        mut rest := words.bytes();
+        while true {
+            Some(a) := rest.find(b"<say>") else { break; };
+            Some(n) := rest[a + 5..].find(b"</say>") else { break; };
+            out(&f"{{\"k\": \"say\", \"v\": \"{escaped(&rest[a + 5..a + 5 + n].trim().to_text_lossy())}\"}}");
+            rest = rest[a + 11 + n..];
+        }
+    }
+    typed
+}
+
+// For the test: what would have been read aloud of an old chat.
+fn spoken(sid: &str) {
+    mut after: i64 = 0;
+    mut typed := false;
+    while true {
+        Some(doc) := events(sid, after) else { out("{\"k\": \"missed\"}"); return; };
+        mut any := false;
+        if Some(hv) := doc.get("hits") { if Some(hits) := hv.as_array() { for h in hits { any = true; after = after.max(sequence(h)); typed = voice(h, typed); } } }
+        if !any { break; }
+    }
+    out(&f"{{\"k\": \"end\", \"seq\": {after}}}");
+}
+
+fn newest(sid: &str) -> i64? {
+    doc := history(sid, "\"newest_first\": true, \"limit\": 1") ?? return None;
+    mut n: i64 = 0;
+    if Some(hv) := doc.get("hits") { if Some(hits) := hv.as_array() { for h in hits { n = n.max(sequence(h)); } } }
+    Some(n)
+}
+
+// The app writes "chat <id>" and "hold 1" / "hold 0" (it is asking itself, or he is talking: read nothing aloud now, catch up
+// later) and reads "busy" and "say" lines. Ends with the app: its side of the line is gone then.
+fn watch() {
+    from := unsafe { GetStdHandle(0xFFFFFFF6) };
+    mut heard := []u8();
+    mut n := []u8[0; 4];
+    mut room := []u8[0; 512];
+    mut sid := "".to_string();
+    mut hold := false;
+    mut busy := false;
+    mut told := false;                   // whether "busy" was said for this chat at all
+    mut after: i64 = -1;
+    mut typed := false;
+    mut until: u64 = 0;                  // the last words can come just after the chat rests
+    mut next: u64 = 0;
+    while true {
+        if unsafe { PeekNamedPipe(from, 0, 0, 0, n.cptr_mut(), 0) } == 0 { return; }
+        if u32_of(&n) > 0 {
+            if unsafe { ReadFile(from, room.cptr_mut(), 512, n.cptr_mut(), 0) } == 0 { return; }
+            for i in u32_of(&n).u64() {
+                if room[i] != 10 { heard.push(room[i]); continue; }
+                line := heard.trim().to_text_lossy();
+                heard = [];
+                if line == "hold 1" { hold = true; } else if line == "hold 0" { hold = false; }
+                else if line.starts_with("chat ") && line.bytes()[5..].to_text_lossy() != sid { sid = line.bytes()[5..].to_text_lossy(); after = -1; typed = false; until = 0; told = false; next = 0; }
+            }
+        }
+        now := host::now_ms();
+        if sid.len() == 0 || now < next { host::sleep_ms(40); continue; }
+        next = now + 1000;
+        if after < 0 { after = newest(&sid) ?? -1; if after < 0 { continue; } }
+        is := look(&sid, 5000) ?? busy;
+        if is != busy || !told { busy = is; told = true; out(&f"{{\"k\": \"busy\", \"on\": {busy}}}"); }
+        if hold { continue; }
+        if busy { until = now + 5000; }
+        if now > until { continue; }
+        if Some(doc) := events(&sid, after) { if Some(hv) := doc.get("hits") { if Some(hits) := hv.as_array() { for h in hits { after = after.max(sequence(h)); typed = voice(h, typed); } } } }
+    }
+}
 
 fn follow(sid: &str, from: i64) {
     mut after := from;
@@ -481,6 +581,14 @@ fn main() -> u64 {
         mut n: i64 = 0;
         for c in args[3].bytes() { if c >= 48 && c <= 57 { n = n * 10 + (c - 48).i64(); } }
         follow(&args[2], n);
+        return 0;
+    }
+    if args.len() == 2 && args[1] == "watch" { watch(); return 0; }
+    if args.len() == 3 && args[1] == "spoken" { spoken(&args[2]); return 0; }
+    if args.len() == 5 && args[1] == "steer" {
+        words := (fs::read(args[4].bytes()) ?? []u8()).to_text_lossy();
+        good := call("session.prompt", f"{{\"session_id\": \"{args[2]}\", \"message_id\": \"{args[3]}\", \"text\": \"{escaped(&words)}\", \"attachments\": [], \"delivery\": \"steer\"}}", 20000).is_some();
+        out(if good { "{\"k\": \"sent\"}" } else { "{\"k\": \"failed\"}" });
         return 0;
     }
     if args.len() == 5 && args[1] == "ask" { ask(&args[2], &args[3], &(fs::read(args[4].bytes()) ?? []u8()).to_text_lossy()); return 0; }
