@@ -79,14 +79,37 @@ impl Voice {
     }
 }
 
+extern "C" lib "ws2_32" fn WSAStartup(version: u32, out: CMutPtr) -> i32;
+extern "C" lib "ws2_32" fn WSASocketW(family: i32, kind: i32, protocol: i32, info: u64, group: u32, flags: u32) -> u64;
+extern "C" lib "ws2_32" as "sendto" fn ws_sendto(s: u64, data: CPtr, n: i32, flags: i32, to: CPtr, to_n: i32) -> i32;
+extern "C" lib "ws2_32" fn closesocket(s: u64) -> i32;
+
+// One small message to the sphere app (_pointer_server in borg_ui.py, this PC only, port 9879).
+fn send(id: &str, text: &str) {
+    mut out := f"{{\"cmd\": \"tool\", \"id\": \"{id}\", \"text\": \"".bytes().to_vec();
+    for c in text.bytes() {
+        if c == 34 || c == 92 { out.push(92); }
+        out.push(if c < 32 { 32.u8() } else { c });
+    }
+    for c in b"\"}" { out.push(c); }
+    to := []u8[2, 0, 0x26, 0x97, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+    mut room := []u8[0; 512];
+    unsafe {
+        _ := WSAStartup(0x202, room.cptr_mut());
+        s := WSASocketW(2, 2, 17, 0, 0, 0);
+        _ := ws_sendto(s, out.cptr(), out.len().i32(), 0, to.cptr(), 16);
+        _ := closesocket(s);
+    }
+}
+
 // A button that belongs to the sphere app (voice, microphone, recorder).
 pub fn tool(id: &str) {
-    start([fs::join(&root(), b".venv/Scripts/pythonw.exe").bytes, fs::join(&root(), b"borg_tool.py").bytes, id.bytes().to_vec()]);
+    send(id, "");
 }
 
 // A command typed with a slash: the sphere app carries it out (ask_text in borg_ui.py).
 pub fn command(text: &str) {
-    start([fs::join(&root(), b".venv/Scripts/pythonw.exe").bytes, fs::join(&root(), b"borg_tool.py").bytes, b"slash".to_vec(), text.bytes().to_vec()]);
+    send("slash", text);
 }
 
 // The window size he used last: 1 small and on top, 2 normal, 3 full screen.
@@ -431,7 +454,7 @@ impl Pane {
     pub fn dictate(&mut self) {
         if self.dictation == 0 { match fs::remove_file(&fs::join(&root(), b"context/dictation.txt").bytes) { Ok(_) => {}, Err(_) => {} } }
         self.dictation = if self.dictation == 1 { 2 } else { 1 };
-        start([fs::join(&root(), b".venv/Scripts/pythonw.exe").bytes, fs::join(&root(), b"borg_tool.py").bytes, b"dictate".to_vec()]);
+        send("dictate", "");
     }
 
     // The dictated words, once the sphere app has written them (empty when it heard nothing).
