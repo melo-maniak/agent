@@ -18,6 +18,8 @@ use process;
 // _level). One event a line in, one decision a line out.
 // Piece 5, first part: `mind` also takes a finished answer apart and files it (was split_suggest, save_tags, log_topic_chat).
 // `chat <id or -> <folder> <model> <effort>` goes on with a chat, or opens a new one when it is gone (was BorgD.start and _new).
+// Speech: `ears` is the microphone (was Recorder), `hear <recording>` makes words of it with the Cohere model in llama-server.exe
+// (was STT._cohere); `hear` alone only starts the model.
 // Written to context/accounts.json: {"acct": line for the window, "switched": name or "", "raw": answer of `borg accounts`}.
 extern "C" lib "kernel32" fn OpenProcess(rights: u32, inherit: i32, id: u32) -> u64;
 extern "C" lib "kernel32" fn WaitForSingleObject(h: u64, ms: u32) -> u32;
@@ -25,6 +27,24 @@ extern "C" lib "kernel32" fn CreateFileA(name: CStr, rights: u32, share: u32, sa
 extern "C" lib "kernel32" fn WriteFile(h: u64, data: CPtr, n: u32, done: CMutPtr, over: u64) -> i32;
 extern "C" lib "kernel32" fn ReadFile(h: u64, data: CMutPtr, n: u32, done: CMutPtr, over: u64) -> i32;
 extern "C" lib "kernel32" fn PeekNamedPipe(h: u64, data: u64, n: u32, got: u64, waiting: CMutPtr, left: u64) -> i32;
+extern "C" lib "kernel32" fn VirtualAlloc(at: u64, n: u64, kind: u32, protect: u32) -> u64;
+extern "C" lib "kernel32" fn CreateProcessA(name: u64, line: CMutPtr, a: u64, b: u64, inherit: i32, flags: u32, env: u64, dir: u64, start: CPtr, out: CMutPtr) -> i32;
+extern "C" lib "winmm" fn waveInGetNumDevs() -> u32;
+extern "C" lib "winmm" fn waveInGetDevCapsW(id: u64, caps: CMutPtr, n: u32) -> u32;
+extern "C" lib "winmm" fn waveInOpen(out: CMutPtr, id: u32, format: CPtr, call: u64, me: u64, flags: u32) -> u32;
+extern "C" lib "winmm" fn waveInPrepareHeader(h: u64, head: u64, n: u32) -> u32;
+extern "C" lib "winmm" fn waveInUnprepareHeader(h: u64, head: u64, n: u32) -> u32;
+extern "C" lib "winmm" fn waveInAddBuffer(h: u64, head: u64, n: u32) -> u32;
+extern "C" lib "winmm" fn waveInStart(h: u64) -> u32;
+extern "C" lib "winmm" fn waveInReset(h: u64) -> u32;
+extern "C" lib "winmm" fn waveInClose(h: u64) -> u32;
+extern "C" lib "ws2_32" fn WSAStartup(version: u32, out: CMutPtr) -> i32;
+extern "C" lib "ws2_32" fn WSASocketW(family: i32, kind: i32, protocol: i32, info: u64, group: u32, flags: u32) -> u64;
+extern "C" lib "ws2_32" as "connect" fn ws_connect(s: u64, to: CPtr, n: i32) -> i32;
+extern "C" lib "ws2_32" as "send" fn ws_send(s: u64, data: CPtr, n: i32, flags: i32) -> i32;
+extern "C" lib "ws2_32" as "recv" fn ws_recv(s: u64, data: CMutPtr, n: i32, flags: i32) -> i32;
+extern "C" lib "ws2_32" as "setsockopt" fn ws_setsockopt(s: u64, level: i32, name: i32, v: CPtr, n: i32) -> i32;
+extern "C" lib "ws2_32" fn closesocket(s: u64) -> i32;
 extern "C" lib "kernel32" fn GetStdHandle(which: u32) -> u64;
 extern "C" lib "kernel32" fn CreateFileW(name: CPtr, rights: u32, share: u32, safety: u64, how: u32, flags: u32, like: u64) -> u64;
 extern "C" lib "kernel32" fn MultiByteToWideChar(page: u32, flags: u32, from: CPtr, n: i32, to: CMutPtr, room: i32) -> i32;
@@ -1504,8 +1524,197 @@ fn mind(settings: &[u8]) {
     }
 }
 
+// ---- speech ----
+fn low_bytes(b: &mut []u8, v: u64, n: u64) { for i in n { b.push(((v >> (8 * i)) & 255).u8()); } }
+
+// One call to the speech model on this PC: (code, body). wait = the longest silence in seconds.
+fn web(method: &str, path: &str, kind: &str, body: &[u8], wait: u64) -> (u64, []u8) {
+    mut room := []u8[0; 8192];
+    unsafe { _ := WSAStartup(0x202, room.cptr_mut()); }
+    s := unsafe { WSASocketW(2, 1, 6, 0, 0, 0x80) };
+    to := []u8[2, 0, 0x1F, 0x9B, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];       // port 8091
+    mut late := []u8();
+    low_bytes(&mut late, wait * 1000, 4);
+    unsafe { _ := ws_setsockopt(s, 0xFFFF, 0x1006, late.cptr(), 4); }
+    if unsafe { ws_connect(s, to.cptr(), 16) } != 0 { unsafe { _ := closesocket(s); } return (0, []); }
+    mut ask := f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:8091\r\nConnection: close\r\nContent-Type: {kind}\r\nContent-Length: {body.len()}\r\n\r\n".bytes().to_vec();
+    for c in body { ask.push(c); }
+    mut at: u64 = 0;
+    while at < ask.len() {
+        part := &ask[at..ask.len().min(at + 60000)];
+        n := unsafe { ws_send(s, part.cptr(), part.len().i32(), 0) };
+        if n <= 0 { unsafe { _ := closesocket(s); } return (0, []); }
+        at += n.u64();
+    }
+    mut all := []u8();
+    while true {
+        n := unsafe { ws_recv(s, room.cptr_mut(), 8192, 0) };
+        if n <= 0 { break; }
+        for i in n.u64() { all.push(room[i]); }
+    }
+    unsafe { _ := closesocket(s); }
+    Some(end) := all.find(b"\r\n\r\n") else { return (0, []); };
+    if all.len() < 12 { return (0, []); }
+    code := (all[9] - 48).u64() * 100 + (all[10] - 48).u64() * 10 + (all[11] - 48).u64();
+    (code, all[end + 4..].to_vec())
+}
+
+// Starts a program without any window of its own.
+fn quietly(line: &str) -> bool {
+    mut l := line.bytes().to_vec();
+    l.push(0);
+    mut start := []u8[0; 104];
+    start[0] = 104;
+    mut done := []u8[0; 24];
+    unsafe { CreateProcessA(0, l.cptr_mut(), 0, 0, 0, 0x08000000, 0, 0, start.cptr(), done.cptr_mut()) != 0 }
+}
+
+// The speech model answers; one left over from before a restart is simply used again.
+fn model_up() -> bool {
+    (code, _) := web("GET", "/health", "text/plain", b"", 2);
+    if code == 200 { return true; }
+    if code == 0 {
+        d := file("tools/llama").to_text_lossy();
+        if !quietly(f"\"{d}/vulkan/llama-server.exe\" -m \"{d}/cohere-transcribe-2.0-nano-Q8_0.gguf\" --mmproj \"{d}/mmproj-cohere-transcribe-2.0-nano-Q8_0.gguf\" --port 8091") { return false; }
+    }
+    for _ in 120 { host::sleep_ms(500); (now, _) := web("GET", "/health", "text/plain", b"", 2); if now == 200 { return true; } }
+    false
+}
+
+fn wav(samples: &[u8]) -> []u8 {
+    mut b := b"RIFF".to_vec();
+    low_bytes(&mut b, samples.len() + 36, 4);
+    for c in b"WAVEfmt " { b.push(c); }
+    for (v, n) in [(16u64, 4u64), (1, 2), (1, 2), (16000, 4), (32000, 4), (2, 2), (16, 2)] { low_bytes(&mut b, v, n); }
+    for c in b"data" { b.push(c); }
+    low_bytes(&mut b, samples.len(), 4);
+    for c in samples { b.push(c); }
+    b
+}
+fn sample(b: &[u8], i: u64) -> f64 { v := b[i * 2].i64() | (b[i * 2 + 1].i64() << 8); (if v >= 32768 { v - 65536 } else { v }).f64() }
+
+// The words of a recording (16 kHz, one channel, 16 bits). The model takes about 35 s: longer ones are cut where it is quietest
+// between 20 and 30 s. Temperature 0: always its best guess; without it 5 of 12 recordings gave other words every time (12-25).
+fn hear(path: &[u8]) {
+    raw := fs::read(path) ?? []u8();
+    Some(d) := raw.find(b"data") else { out("{\"k\": \"failed\", \"why\": \"no recording\"}"); return; };
+    if !model_up() { out("{\"k\": \"failed\", \"why\": \"the speech model does not start\"}"); return; }
+    mut left := &raw[(d + 8).min(raw.len())..];
+    mut words := "".to_string();
+    while left.len() > 1 {
+        mut n := left.len() / 2;
+        if n > 480000 {
+            mut best := 1.0e18;
+            mut at: u64 = 0;
+            for k in 100 { mut sum := 0.0; for i in 1600 { sum += sample(left, 320000 + k * 1600 + i).abs(); } if sum < best { best = sum; at = k; } }
+            n = 320000 + at * 1600 + 800;
+        }
+        mut body := b"--borgborg\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nx\r\n--borgborg\r\nContent-Disposition: form-data; name=\"temperature\"\r\n\r\n0\r\n--borgborg\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n".to_vec();
+        for c in wav(&left[..n * 2]) { body.push(c); }
+        for c in b"\r\n--borgborg--\r\n" { body.push(c); }
+        (code, answer) := web("POST", "/v1/audio/transcriptions", "multipart/form-data; boundary=borgborg", &body, 60);
+        if code != 200 { out(&f"{{\"k\": \"failed\", \"why\": \"the speech model says {code}\"}}"); return; }
+        Some(doc) := parsed(&answer) else { out("{\"k\": \"failed\", \"why\": \"no words back\"}"); return; };
+        one := trimmed(&text(&doc, "text"));
+        if one.len() > 0 { if words.len() > 0 { words.append(" "); } words.append(&one); }
+        left = &left[n * 2..];
+    }
+    out(&f"{{\"k\": \"words\", \"v\": \"{escaped(&words)}\"}}");
+}
+
+fn at32(at: u64) -> u32 { unsafe { from_exposed<u32>(at).read() } }
+
+// The microphone. In: "start <part of its name>", "stop <file for the recording>", "cancel". Out: "on" (its name), "level" 50 times
+// a second (0 to 1), "saved" (how many samples), "failed". Windows itself delivers 16 kHz, one channel. Ends with the app.
+fn ears() {
+    from := unsafe { GetStdHandle(0xFFFFFFF6) };
+    mut n := []u8[0; 4];
+    mut room := []u8[0; 1024];
+    mut heard := []u8();
+    mut mic: u64 = 0;
+    mut kept := []u8();
+    mut turn: u64 = 0;
+    block := unsafe { VirtualAlloc(0, 16384, 0x3000, 4) };      // 10 heads of 64 bytes, then 10 times 20 ms of sound
+    while true {
+        if unsafe { PeekNamedPipe(from, 0, 0, 0, n.cptr_mut(), 0) } == 0 { break; }
+        mut lines := []string();
+        if u32_of(&n) > 0 {
+            if unsafe { ReadFile(from, room.cptr_mut(), 1024, n.cptr_mut(), 0) } == 0 { break; }
+            for i in u32_of(&n).u64() { if room[i] == 10 { lines.push(heard.trim().to_text_lossy()); heard = []; } else { heard.push(room[i]); } }
+        }
+        for line in &lines {
+            if mic != 0 && !line.starts_with("start") {
+                unsafe {
+                    // what is still on its way belongs to it too
+                    _ := waveInReset(mic);
+                    for k in 10 { i := (turn + k) % 10; got := at32(block + i * 64 + 12).u64(); if at32(block + i * 64 + 24) & 1 != 0 { for j in got { kept.push(from_exposed<u8>(block + 1024 + i * 640 + j).read()); } } }
+                    for i in 10 { _ := waveInUnprepareHeader(mic, block + i * 64, 48); }
+                    _ := waveInClose(mic);
+                }
+                mic = 0;
+            }
+            if line.starts_with("stop ") {
+                good := match fs::write(line.bytes()[5..], &wav(&kept)) { Ok(_) => true, Err(_) => false };
+                out(&(if good { f"{{\"k\": \"saved\", \"n\": {kept.len() / 2}}}" } else { "{\"k\": \"failed\", \"why\": \"the recording could not be saved\"}".to_string() }));
+                kept = [];
+            }
+            if line.starts_with("start") && mic == 0 {
+                want := small(&trimmed(&line.bytes()[5..].to_text_lossy()));
+                mut id: u32 = 0xFFFFFFFF;
+                mut name := "the standard microphone".to_string();
+                for i in unsafe { waveInGetNumDevs() }.u64() {
+                    mut caps := []u8[0; 80];
+                    if unsafe { waveInGetDevCapsW(i, caps.cptr_mut(), 80) } != 0 { continue; }
+                    mut chars := []u32();
+                    for k in 32 { c := caps[8 + k * 2].u32() | (caps[9 + k * 2].u32() << 8); if c == 0 { break; } chars.push(c); }
+                    this := unsigned(&chars);
+                    if id == 0xFFFFFFFF && want.len() > 0 && small(&this).find(&want).is_some() { id = i.u32(); name = this; }
+                }
+                mut format := []u8();
+                for (v, k) in [(1u64, 2u64), (1, 2), (16000, 4), (32000, 4), (2, 2), (16, 2), (0, 2)] { low_bytes(&mut format, v, k); }
+                mut h := []u8[0; 8];
+                mut bad := unsafe { waveInOpen(h.cptr_mut(), id, format.cptr(), 0, 0, 0) };
+                if bad != 0 && id != 0xFFFFFFFF { name = "the standard microphone".to_string(); bad = unsafe { waveInOpen(h.cptr_mut(), 0xFFFFFFFF, format.cptr(), 0, 0, 0) }; }
+                if bad != 0 { out(&f"{{\"k\": \"failed\", \"why\": \"no microphone, Windows says {bad}\"}}"); continue; }
+                for i in 8 { mic = mic | (h[i].u64() << (8 * i)); }
+                kept = [];
+                turn = 0;
+                unsafe {
+                    for i in 10 {
+                        head := block + i * 64;
+                        for k in 8 { from_exposed<u64>(head + k * 8).write(0); }
+                        from_exposed<u64>(head).write(block + 1024 + i * 640);
+                        from_exposed<u32>(head + 8).write(640);
+                        _ := waveInPrepareHeader(mic, head, 48);
+                        _ := waveInAddBuffer(mic, head, 48);
+                    }
+                    bad = waveInStart(mic);
+                }
+                out(&(if bad == 0 { f"{{\"k\": \"on\", \"name\": \"{escaped(&name)}\"}}" } else { f"{{\"k\": \"failed\", \"why\": \"the microphone does not start, Windows says {bad}\"}}" }));
+            }
+        }
+        if mic == 0 { host::sleep_ms(8); continue; }
+        head := block + turn * 64;
+        if at32(head + 24) & 1 == 0 { host::sleep_ms(4); continue; }
+        got := at32(head + 12).u64();
+        mut sum := 0.0;
+        for j in got { kept.push(unsafe { from_exposed<u8>(block + 1024 + turn * 640 + j).read() }); }
+        from_here := kept.len() / 2 - got / 2;
+        for i in got / 2 { v := sample(&kept, from_here + i) / 32768.0; sum += v * v; }
+        level := if got > 1 { (sum / (got / 2).f64()).sqrt() } else { 0.0 };
+        out(&f"{{\"k\": \"level\", \"v\": {fine(level)}}}");
+        unsafe { _ := waveInAddBuffer(mic, head, 48); }
+        turn = (turn + 1) % 10;
+    }
+    if mic != 0 { unsafe { _ := waveInReset(mic); _ := waveInClose(mic); } }
+}
+fn fine(v: f64) -> string { mut d := f"{(v * 1000000.0).round().i64()}"; while d.len() < 7 { d = f"0{d}"; } b := d.bytes(); f"{b[..b.len() - 6].to_text_lossy()}.{b[b.len() - 6..].to_text_lossy()}" }
+
 fn main() -> u64 {
     args := env::args();
+    if args.len() == 2 && args[1] == "ears" { ears(); return 0; }
+    if args.len() == 3 && args[1] == "hear" { hear(args[2].bytes()); return 0; }
+    if args.len() == 2 && args[1] == "hear" { out(if model_up() { "{\"k\": \"up\"}" } else { "{\"k\": \"failed\", \"why\": \"the speech model does not start\"}" }); return 0; }
     if args.len() >= 2 && args[1] == "mind" { mind(&(if args.len() == 3 { args[2].bytes().to_vec() } else { file("config.json") })); return 0; }
     if args.len() == 4 && args[1] == "follow" {
         mut n: i64 = 0;
