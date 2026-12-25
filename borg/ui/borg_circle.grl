@@ -3,7 +3,7 @@ use host;
 
 // The floating Borg circle: a see-through window of its own, drawn here point by point.
 // Windows' ready-made "Static" class needs no window procedure; everything is read from the message queue.
-// The app talks to it with posted messages (0x8001 state, 0x8002 voice level, 0x8003 radius, 0x8004 centre, 0x8005 quit)
+// The app talks to it with posted messages (0x8001 state (and 1 = softly, without dust), 0x8002 voice level, 0x8003 radius, 0x8004 centre, 0x8005 quit)
 // and reads clicks from the window property BorgClick: count * 8 + 1 centre, 2 left arrow, 3 right arrow, 4 double, 5 moved, 6 resized.
 extern "C" lib "user32" fn CreateWindowExA(ex: u32, class: CStr, title: CStr, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, app: u64, data: u64) -> u64;
 extern "C" lib "user32" fn UpdateLayeredWindow(hwnd: u64, screen: u64, at: CPtr, size: CPtr, dc: u64, from: CPtr, key: u32, blend: CPtr, flags: u32) -> i32;
@@ -238,6 +238,7 @@ fn main() -> u64 {
         ball.push(((1.0 - d) / 0.7).min(1.0).pow(2.0));
     }
     mut state := CLOSED;
+    mut soft := false;
     mut here := 0.0;                     // how present the circle is
     mut shaped := 0.0;                   // 0 = ring, 1 = 4D shape: glow and core follow it
     mut arrows := 0.0;
@@ -275,7 +276,7 @@ fn main() -> u64 {
                     if wp != CLOSED && here <= 0.0 {      // from nothing: the dust starts far out, all around
                         for i in DOTS {
                             a := TAU * luck[i * 11 + 3];
-                            r := 150.0 + 150.0 * luck[i * 11 + 4];
+                            r := if lp == 1 { radius } else { 150.0 + 150.0 * luck[i * 11 + 4] };
                             x[i] = r * a.cos(); y[i] = r * a.sin(); vx[i] = 0.0; vy[i] = 0.0;
                         }
                         col = colour(wp);
@@ -284,6 +285,7 @@ fn main() -> u64 {
                         last = host::now_ms();
                     }
                     state = wp;
+                    soft = lp == 1;
                 } else if kind == 0x8002 { level = (wp.f64() / 1000.0).min(1.0); }
                 else if kind == 0x8003 { radius = wp.f64().max(16.0).min(240.0); }
                 else if kind == 0x8004 { c.x = signed(lp, 32) - SIDE / 2; c.y = signed(lp >> 32, 32) - SIDE / 2; }
@@ -317,13 +319,13 @@ fn main() -> u64 {
         if frames > 5 && here > 0.0 { worst = worst.max(now - last); if now - last > 34 { slow += 1; } }
         last = now;
         quiet += real.min(1.0);
-        if quiet > 60.0 { break; }
+        if quiet > 12.0 { break; }
         if state == CLOSED && here <= 0.0 {
             unsafe { _ := ShowWindow(c.hwnd, 0); _ := MsgWaitForMultipleObjects(0, 0, 0, 1000, 0x1FF); }
             continue;
         }
         t += dt;
-        here = if state == CLOSED { (here - dt / 0.7).max(0.0) } else { (here + dt / 0.6).min(1.0) };
+        here = if state == CLOSED { (here - dt / (if soft { 0.2 } else { 0.7 })).max(0.0) } else { (here + dt / 0.6).min(1.0) };
         glide := 1.0 - (0.0 - 5.0 * dt).exp();
         goal := colour(if state == CLOSED { 1 } else { state });
         if state != CLOSED {
@@ -353,7 +355,8 @@ fn main() -> u64 {
         for i in DOTS {
             mut gx := 0.0;
             mut gy := 0.0;
-            if state == CLOSED {
+            if state == CLOSED && soft { gx = x[i]; gy = y[i]; }
+            else if state == CLOSED {
                 a := TAU * luck[i * 11 + 3];
                 r := 150.0 + 150.0 * luck[i * 11 + 4];
                 gx = r * a.cos(); gy = r * a.sin();
