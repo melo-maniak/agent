@@ -22,7 +22,7 @@ extern "C" lib "kernel32" fn RtlZeroMemory(to: u64, n: u64);
 extern "C" lib "dwmapi" fn DwmFlush() -> i32;
 
 const SIDE: i64 = 620;
-const DOTS: u64 = 900;
+const DOTS: u64 = 2400;
 const TAU: f64 = 6.283185307179586;
 const CLOSED: u64 = 0;
 const LISTEN: u64 = 2;
@@ -110,7 +110,7 @@ fn stamps() -> Stamps {
     mut s := Stamps { from: []u64(), off: []u64(), q: []u64() };
     for n in 32 {
         s.from.push(s.off.len());
-        r := if n >= 16 { 1.35 } else { 1.0 };
+        r := if n >= 16 { 1.0 } else { 0.7 };
         cx := 2.125 + (n % 4).f64() * 0.25;
         cy := 2.125 + ((n / 4) % 4).f64() * 0.25;
         for y in 6 {
@@ -230,6 +230,8 @@ fn main() -> u64 {
     mut luck := []f64();                 // ten fixed random numbers per dot
     for i in DOTS { for k in 11 { luck.push(chance(i, k.f64())); } }
     marks := stamps();
+    mut way := []f64();                  // which way each dot lies on the ring
+    for i in DOTS { a := TAU * luck[i * 11 + 1]; way.push(a.cos()); way.push(a.sin()); }
     mut halo := []f64();                 // how a glow fades from the middle outward
     mut ball := []f64();
     for i in 256 {
@@ -326,7 +328,7 @@ fn main() -> u64 {
         }
         t += dt;
         here = if state == CLOSED { (here - dt / (if soft { 0.2 } else { 0.7 })).max(0.0) } else { (here + dt / 0.6).min(1.0) };
-        glide := 1.0 - (0.0 - 5.0 * dt).exp();
+        glide := 1.0 - (0.0 - 3.0 * dt).exp();
         goal := colour(if state == CLOSED { 1 } else { state });
         if state != CLOSED {
             for k in 3 { col[k] += (goal[k] - col[k]) * glide; }
@@ -348,10 +350,13 @@ fn main() -> u64 {
         }
         c.glow(radius * 1.45, &halo, full, 0.75 * shaped * solid);
         c.glow(radius * 0.72, &ball, dark, 0.8 * (1.0 - shaped) * solid * smooth((here - 0.5) * 2.0));
-        turn := t * 1.1;
+        turn := t * 0.6;
+        grow := 1.0 + 0.4 * voice * (1.0 - shaped);
         (ca, sa, cb, sb) := ((turn * 0.7).cos(), (turn * 0.7).sin(), (turn * 0.45).cos(), (turn * 0.45).sin());
         (cc, sc, cd, sd) := ((turn * 0.3).cos(), (turn * 0.3).sin(), (turn * 0.21).cos(), (turn * 0.21).sin());
-        shape := &shapes[(t / 6.0).i64().u64() % shapes.len()];
+        // A new 4D shape every 12 seconds; the dots cross over one after the other, in 3 seconds.
+        turnn := (t / 12.0).i64().u64();
+        into := t - turnn.f64() * 12.0;
         for i in DOTS {
             mut gx := 0.0;
             mut gy := 0.0;
@@ -361,6 +366,7 @@ fn main() -> u64 {
                 r := 150.0 + 150.0 * luck[i * 11 + 4];
                 gx = r * a.cos(); gy = r * a.sin();
             } else if state >= THINK {
+                shape := &shapes[(turnn + (if into > 3.0 * luck[i * 11 + 6] { 1u64 } else { 0u64 })) % shapes.len()];
                 e := (i % (shape.len() / 8)) * 8;
                 f := luck[i * 11 + 5];
                 p0 := shape[e] + (shape[e + 4] - shape[e]) * f;
@@ -374,18 +380,21 @@ fn main() -> u64 {
                 gx = (qx * cd - (qz * cc - qw * sc) * sd) * k;
                 gy = (p1 * cb - p2 * sb) * k;
             } else {
-                a := TAU * luck[i * 11 + 1] + t * 0.25;
-                wide := (luck[i * 11 + 2] + luck[i * 11 + 6] + luck[i * 11 + 7] - 1.5) * 0.3;
-                r := radius * (0.95 + wide + 0.03 * (t * 1.7 + i.f64()).sin()) * (1.0 + 0.4 * voice);
-                gx = r * a.cos(); gy = r * a.sin();
+                // Every dot floats on its own slow path, mostly along the ring (the old app's idle drift).
+                s := &luck[i * 11..i * 11 + 11];
+                far := radius * 0.12 * (0.3 + 0.7 * s[5]);
+                along := far * ((t * (0.5 + 0.9 * s[3]) + TAU * s[4]).sin() + 0.5 * (t * (0.95 + 1.7 * s[8]) + TAU * s[9]).sin());
+                out := 0.6 * far * ((t * (0.5 + 0.9 * s[7]) + TAU * s[10]).sin() + 0.5 * (t * (0.85 + 1.5 * s[4]) + TAU * s[3]).sin());
+                r := radius * (0.84 + (s[2] + s[6] + s[7] - 1.5) * 0.24) + out;
+                gx = r * way[i * 2] - along * way[i * 2 + 1]; gy = r * way[i * 2 + 1] + along * way[i * 2];
             }
-            w := if state == CLOSED { 3.5 } else { 7.5 } + 3.5 * luck[i * 11 + 8];
+            w := 3.6 + 2.4 * luck[i * 11 + 8];
             vx[i] += (w * w * (gx - x[i]) - 2.0 * w * vx[i]) * dt;
             vy[i] += (w * w * (gy - y[i]) - 2.0 * w * vy[i]) * dt;
             leap = leap.max((vx[i] * vx[i] + vy[i] * vy[i]).sqrt() * dt);
             x[i] += vx[i] * dt;
             y[i] += vy[i] * dt;
-            c.stamp(&marks, mid + x[i], mid + y[i], luck[i * 11 + 9] > 0.5, pale, (solid * (0.6 + 0.4 * luck[i * 11 + 10]) * 256.0).i64().u64());
+            c.stamp(&marks, mid + x[i] * grow, mid + y[i] * grow, luck[i * 11 + 9] > 0.5, pale, (solid * (0.4 + 0.45 * luck[i * 11 + 10]) * 256.0).i64().u64());
         }
         if arrows > 0.01 {
             c.arrow(mid - radius * 1.55, mid, -1.0, radius * 0.24, arrows * solid);
