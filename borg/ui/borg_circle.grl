@@ -684,9 +684,8 @@ fn main() -> u64 {
             for dx in 0 - half..half + 1 { unsafe { c.px.add(((SIDE / 2 + dy) * SIDE + SIDE / 2 + dx).u64()).write(0x01010101); } }
         }
         c.glow(radius * 1.45, &halo, full, 0.75 * shaped * solid);
-        c.glow(radius * 0.72, &ball, dark, 0.8 * (1.0 - shaped) * solid * smooth((here - 0.5) * 2.0));
+        c.glow(radius * (0.6 + 0.25 * voice), &ball, dark, 0.8 * (1.0 - shaped) * solid * smooth((here - 0.5) * 2.0));
         turn := t * 0.6;
-        grow := 1.0 + 0.4 * voice * (1.0 - shaped);
         (ca, sa, cb, sb) := ((turn * 0.7).cos(), (turn * 0.7).sin(), (turn * 0.45).cos(), (turn * 0.45).sin());
         (cc, sc, cd, sd) := ((turn * 0.3).cos(), (turn * 0.3).sin(), (turn * 0.21).cos(), (turn * 0.21).sin());
         // A new 4D shape every 12 seconds; the dots cross over one after the other, in 3 seconds.
@@ -729,7 +728,7 @@ fn main() -> u64 {
             leap = leap.max((vx[i] * vx[i] + vy[i] * vy[i]).sqrt() * dt);
             x[i] += vx[i] * dt;
             y[i] += vy[i] * dt;
-            c.stamp(&marks, mid + x[i] * grow, mid + y[i] * grow, luck[i * 11 + 9] > 0.5, if i % 28 < 4 && helper[i % 28][3] > 0.02 { inks[i % 28] } else { pale }, (solid * (0.4 + 0.45 * luck[i * 11 + 10]) * 256.0).i64().u64());
+            c.stamp(&marks, mid + x[i], mid + y[i], luck[i * 11 + 9] > 0.5, if i % 28 < 4 && helper[i % 28][3] > 0.02 { inks[i % 28] } else { pale }, (solid * (0.4 + 0.45 * luck[i * 11 + 10]) * 256.0).i64().u64());
         }
         if arrows > 0.01 {
             c.arrow(mid - radius * 1.55, mid, -1.0, radius * 0.24, arrows * solid);
