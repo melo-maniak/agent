@@ -126,7 +126,7 @@ fn stamps(wide: i64) -> Stamps {
     mut s := Stamps { from: []u64(), off: []u64(), q: []u64() };
     for n in 32 {
         s.from.push(s.off.len());
-        r := if n >= 16 { 1.0 } else { 0.7 };
+        r := if n >= 16 { 1.45 } else { 1.05 };
         cx := 2.125 + (n % 4).f64() * 0.25;
         cy := 2.125 + ((n / 4) % 4).f64() * 0.25;
         for y in 6 {
@@ -560,6 +560,7 @@ fn main() -> u64 {
     }
     mut state := CLOSED;
     mut soft := false;
+    mut young := 9.0;                    // seconds since it appeared
     mut helper := [][]f64();             // red, green, blue, how present
     mut works := []bool[false; 4];
     for _ in 4 { helper.push([0.0, 0.0, 0.0, 0.0]); }
@@ -600,10 +601,11 @@ fn main() -> u64 {
                     if wp != CLOSED && here <= 0.0 {      // from nothing: the dust starts far out, all around
                         for i in DOTS {
                             a := TAU * luck[i * 11 + 3];
-                            r := if lp == 1 { radius } else { 150.0 + 150.0 * luck[i * 11 + 4] };
+                            r := if lp == 1 { radius * 0.84 } else { radius * (1.3 + 1.5 * luck[i * 11 + 4]) };
                             x[i] = r * a.cos(); y[i] = r * a.sin(); vx[i] = 0.0; vy[i] = 0.0;
                         }
                         col = colour(wp);
+                        young = 0.0;
                         shaped = if wp >= THINK { 1.0 } else { 0.0 };
                         _ := ShowWindow(c.hwnd, 4);
                         last = host::now_ms();
@@ -653,6 +655,7 @@ fn main() -> u64 {
             continue;
         }
         t += dt;
+        young += dt;
         here = if state == CLOSED { (here - dt / (if soft { 0.2 } else { 0.7 })).max(0.0) } else { (here + dt / 0.6).min(1.0) };
         glide := 1.0 - (0.0 - 3.0 * dt).exp();
         goal := colour(if state == CLOSED { 1 } else { state });
@@ -720,7 +723,7 @@ fn main() -> u64 {
                 r := radius * (0.84 + (s[2] + s[6] + s[7] - 1.5) * 0.24) + out;
                 gx = r * way[i * 2] - along * way[i * 2 + 1]; gy = r * way[i * 2 + 1] + along * way[i * 2];
             }
-            w := 3.6 + 2.4 * luck[i * 11 + 8];
+            w := 3.6 + 2.4 * luck[i * 11 + 8] + 5.0 * (1.0 - smooth((young - 0.7) / 0.6));      // lands quickly, then floats
             vx[i] += (w * w * (gx - x[i]) - 2.0 * w * vx[i]) * dt;
             vy[i] += (w * w * (gy - y[i]) - 2.0 * w * vy[i]) * dt;
             leap = leap.max((vx[i] * vx[i] + vy[i] * vy[i]).sqrt() * dt);
