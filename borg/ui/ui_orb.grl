@@ -10,7 +10,7 @@ use ui_window;
 // The turning 4D shape beside the status row. Every step has its own shape and colour:
 //   ready      silver  16-cell          listening  red     3,4-duoprism
 //   thinking   purple  Hopf rings       reading    green   24-cell
-//   writing    blue    tesseract        running    teal    Clifford torus
+//   writing    blue    5-cell           running    teal    2,3 torus knot (his order 12-25: both new)
 //   speaking   orange  3-sphere
 pub const READY: u64 = 0;
 pub const THINK: u64 = 1;
@@ -109,10 +109,9 @@ fn shapes() -> []Shape {
             for k in 4 { cell16.push(if k == i { s } else { 0.0 }); }
         }
     }
-    mut tess := []f64();
-    for i in 16 {
-        for k in 4 { tess.push(if ((i >> k) & 1) == 1 { 1.0 } else { -1.0 }); }
-    }
+    // Five corners, each joined to all others: the simplest 4D solid.
+    low := -0.4472136;
+    cell5 := []f64[1.0, 1.0, 1.0, low, 1.0, -1.0, -1.0, low, -1.0, 1.0, -1.0, low, -1.0, -1.0, 1.0, low, 0.0, 0.0, 0.0, 1.7888544];
     mut cell24 := []f64();
     for i in 4 {
         for j in (i + 1)..4 {
@@ -131,12 +130,14 @@ fn shapes() -> []Shape {
             prism.push(a.cos()); prism.push(a.sin()); prism.push(b.cos()); prism.push(b.sin());
         }
     }
-    mut torus := Shape { v: []f64(), e: []u64() };
-    r := 0.7071;
-    for j in 8 {
-        b := TAU * j.f64() / 8.0;
-        ring(&mut torus, []f64[0.0, 0.0, r * b.cos(), r * b.sin(), r, 0.0, 0.0, 0.0, 0.0, r, 0.0, 0.0]);
-        ring(&mut torus, []f64[r * b.cos(), r * b.sin(), 0.0, 0.0, 0.0, 0.0, r, 0.0, 0.0, 0.0, 0.0, r]);
+    // One line that winds twice one way and three times the other before it meets itself.
+    mut knot := Shape { v: []f64(), e: []u64() };
+    r := 0.76;
+    for i in 144 {
+        t := TAU * i.f64() / 144.0;
+        knot.v.push(r * (t * 2.0).cos()); knot.v.push(r * (t * 2.0).sin()); knot.v.push(r * (t * 3.0).cos()); knot.v.push(r * (t * 3.0).sin());
+        knot.e.push(i);
+        knot.e.push((i + 1) % 144);
     }
     mut hopf := Shape { v: []f64(), e: []u64() };
     for et in [0.45, 0.78, 1.1] {
@@ -159,8 +160,8 @@ fn shapes() -> []Shape {
     out.push(solid(cell16, 2.0, 2.0, 1.05));
     out.push(hopf);
     out.push(solid(cell24, 2.0, 2.0, 0.74));
-    out.push(solid(tess, 4.0, 4.0, 0.62));
-    out.push(torus);
+    out.push(solid(cell5, 8.0, 8.0, 0.74));
+    out.push(knot);
     out.push(solid(prism, 2.0, 3.0, 0.72));
     out.push(glome);
     out
