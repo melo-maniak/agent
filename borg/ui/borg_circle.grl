@@ -2,22 +2,32 @@ module borg_circle;
 use host;
 
 // The floating Borg circle: a see-through window of its own, drawn here point by point.
-// Windows' ready-made "Static" class needs no window procedure; mouse messages are read from the queue.
+// Windows' ready-made "Static" class needs no window procedure; everything is read from the message queue.
+// The app talks to it with posted messages (0x8001 state, 0x8002 voice level, 0x8003 radius, 0x8004 centre, 0x8005 quit)
+// and reads clicks from the window property BorgClick: count * 8 + 1 centre, 2 left arrow, 3 right arrow, 4 double, 5 moved, 6 resized.
 extern "C" lib "user32" fn CreateWindowExA(ex: u32, class: CStr, title: CStr, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, app: u64, data: u64) -> u64;
 extern "C" lib "user32" fn UpdateLayeredWindow(hwnd: u64, screen: u64, at: CPtr, size: CPtr, dc: u64, from: CPtr, key: u32, blend: CPtr, flags: u32) -> i32;
 extern "C" lib "user32" fn ShowWindow(hwnd: u64, cmd: i32) -> i32;
 extern "C" lib "user32" fn PeekMessageA(msg: CMutPtr, hwnd: u64, first: u32, last: u32, remove: u32) -> i32;
 extern "C" lib "user32" fn DispatchMessageA(msg: CPtr) -> u64;
+extern "C" lib "user32" fn MsgWaitForMultipleObjects(n: u32, handles: u64, all: i32, ms: u32, mask: u32) -> u32;
 extern "C" lib "user32" fn SetProcessDpiAwarenessContext(kind: u64) -> i32;
+extern "C" lib "user32" fn SetPropA(hwnd: u64, name: CStr, value: u64) -> i32;
+extern "C" lib "user32" fn SetCapture(hwnd: u64) -> u64;
+extern "C" lib "user32" fn ReleaseCapture() -> i32;
 extern "C" lib "gdi32" fn CreateCompatibleDC(dc: u64) -> u64;
 extern "C" lib "gdi32" fn CreateDIBSection(dc: u64, info: CPtr, usage: u32, bits: CMutPtr, section: u64, offset: u32) -> u64;
 extern "C" lib "gdi32" fn SelectObject(dc: u64, thing: u64) -> u64;
-extern "C" lib "kernel32" fn RtlMoveMemory(to: u64, from: CPtr, n: u64);
+extern "C" lib "kernel32" fn RtlZeroMemory(to: u64, n: u64);
 extern "C" lib "dwmapi" fn DwmFlush() -> i32;
 
-const SIDE: i64 = 420;
-const DOTS: u64 = 1400;
+const SIDE: i64 = 620;
+const DOTS: u64 = 900;
 const TAU: f64 = 6.283185307179586;
+const CLOSED: u64 = 0;
+const LISTEN: u64 = 2;
+const THINK: u64 = 3;
+const SPEAK: u64 = 4;
 
 fn put(b: &mut []u8, at: u64, v: i64, n: u64) {
     x := v.wrap_u64();
@@ -30,14 +40,93 @@ fn get(b: &[u8], at: u64, n: u64) -> u64 {
     v
 }
 
+// `bits` wide number with a sign.
+fn signed(v: u64, bits: u64) -> i64 {
+    top := 1u64 << (bits - 1);
+    low := v & (top * 2 - 1);
+    if low >= top { low.i64() - (top * 2).i64() } else { low.i64() }
+}
+
 fn smooth(x: f64) -> f64 {
     k := x.max(0.0).min(1.0);
     k * k * (3.0 - 2.0 * k)
 }
 
-struct Canvas { hwnd: u64, dc: u64, bits: u64, px: []u8 }
+// The same "random" number between 0 and 1 for the same dot, every time.
+fn chance(i: u64, salt: f64) -> f64 {
+    v := (i.f64() * 12.9898 + salt * 78.233).sin() * 43758.5453;
+    v - v.floor()
+}
 
-fn canvas(x: i64, y: i64) -> Canvas {
+// Every line of a 4D solid as eight numbers: corner, corner.
+fn lines(c: []f64, near: f64, also: f64, scale: f64) -> []f64 {
+    mut out := []f64();
+    n := c.len() / 4;
+    for i in n {
+        for j in (i + 1)..n {
+            mut d := 0.0;
+            for k in 4 { q := c[i * 4 + k] - c[j * 4 + k]; d += q * q; }
+            if (d - near).abs() > 0.01 && (d - also).abs() > 0.01 { continue; }
+            for k in 4 { out.push(c[i * 4 + k] * scale); }
+            for k in 4 { out.push(c[j * 4 + k] * scale); }
+        }
+    }
+    out
+}
+
+fn solids() -> [][]f64 {
+    mut tess := []f64();
+    for i in 16 { for k in 4 { tess.push(if ((i >> k) & 1) == 1 { 1.0 } else { -1.0 }); } }
+    mut cell16 := []f64();
+    for i in 4 { for s in [1.0, -1.0] { for k in 4 { cell16.push(if k == i { s } else { 0.0 }); } } }
+    mut prism := []f64();
+    for i in 3 {
+        for j in 4 {
+            a := TAU * i.f64() / 3.0;
+            b := TAU * j.f64() / 4.0;
+            prism.push(a.cos()); prism.push(a.sin()); prism.push(b.cos()); prism.push(b.sin());
+        }
+    }
+    low := -0.4472136;
+    cell5 := []f64[1.0, 1.0, 1.0, low, 1.0, -1.0, -1.0, low, -1.0, 1.0, -1.0, low, -1.0, -1.0, 1.0, low, 0.0, 0.0, 0.0, 1.7888544];
+    mut out := [][]f64();
+    out.push(lines(tess, 4.0, 4.0, 0.62));
+    out.push(lines(prism, 2.0, 3.0, 0.76));
+    out.push(lines(cell16, 2.0, 2.0, 1.05));
+    out.push(lines(cell5, 8.0, 8.0, 0.74));
+    out
+}
+
+struct Canvas { hwnd: u64, dc: u64, bits: u64, px: *mut u32, x: i64, y: i64 }
+
+$copy struct Ink { rb: u64, ag: u64 }
+
+fn ink(r: f64, g: f64, b: f64) -> Ink { Ink { rb: (r.i64().u64() << 16) | b.i64().u64(), ag: (255 << 16) | g.i64().u64() } }
+
+// Two sizes of dot at sixteen places between the points: which points they cover, and how much.
+struct Stamps { from: []u64, off: []u64, q: []u64 }
+
+fn stamps() -> Stamps {
+    mut s := Stamps { from: []u64(), off: []u64(), q: []u64() };
+    for n in 32 {
+        s.from.push(s.off.len());
+        r := if n >= 16 { 1.35 } else { 1.0 };
+        cx := 2.125 + (n % 4).f64() * 0.25;
+        cy := 2.125 + ((n / 4) % 4).f64() * 0.25;
+        for y in 6 {
+            for x in 6 {
+                dx := x.f64() - cx;
+                dy := y.f64() - cy;
+                q := (r + 0.5 - (dx * dx + dy * dy).sqrt()).max(0.0).min(1.0);
+                if q > 0.02 { s.off.push(y * SIDE.u64() + x); s.q.push((q * 256.0).i64().u64()); }
+            }
+        }
+    }
+    s.from.push(s.off.len());
+    s
+}
+
+fn canvas() -> Canvas {
     mut info := []u8[0; 44];
     put(&mut info, 0, 40, 4);
     put(&mut info, 4, SIDE, 4);
@@ -47,41 +136,61 @@ fn canvas(x: i64, y: i64) -> Canvas {
     mut bits := []u8[0; 8];
     unsafe {
         // layered, on top, no taskbar button, never takes the focus; Static with "tell me about clicks"
-        hwnd := CreateWindowExA(0x08080088, "Static\0".cstr(), "Borg circle\0".cstr(), 0x80000100, x.i32(), y.i32(), SIDE.i32(), SIDE.i32(), 0, 0, 0, 0);
+        hwnd := CreateWindowExA(0x08080088, "Static\0".cstr(), "Borg circle\0".cstr(), 0x80000100, 0, 0, SIDE.i32(), SIDE.i32(), 0, 0, 0, 0);
         dc := CreateCompatibleDC(0);
         map := CreateDIBSection(dc, info.cptr(), 0, bits.cptr_mut(), 0, 0);
         SelectObject(dc, map);
-        Canvas { hwnd, dc, bits: get(&bits, 0, 8), px: []u8[0; (SIDE * SIDE * 4).u64()] }
+        Canvas { hwnd, dc, bits: get(&bits, 0, 8), px: from_exposed<u32>(get(&bits, 0, 8)), x: 0, y: 0 }
     }
 }
 
 impl Canvas {
-    fn wipe(&mut self) { self.px = []u8[0; (SIDE * SIDE * 4).u64()]; }
+    // Lays colour `c` over one point, `q` of 256 solid. Two channels per multiplication: this runs 20,000 times a picture.
+    fn mix(&mut self, at: u64, c: Ink, q: u64) {
+        if at >= (SIDE * SIDE).u64() { return; }
+        spot := unsafe { self.px.add(at) };
+        o := unsafe { spot.read() }.u64();
+        p := 256 - q;
+        unsafe { spot.write((((((o & 0xff00ff) * p + c.rb * q) >> 8) & 0xff00ff) | ((((o >> 8) & 0xff00ff) * p + c.ag * q) & 0xff00ff00)).u32()); }
+    }
 
-    // A soft round dot; the colour is stored already multiplied by how solid it is.
-    fn dot(&mut self, x: f64, y: f64, r: f64, col: &[u64], a: f64) {
-        x0 := (x - r - 1.0).floor().i64().max(0);
-        x1 := (x + r + 1.0).ceil().i64().min(SIDE - 1);
-        y0 := (y - r - 1.0).floor().i64().max(0);
-        y1 := (y + r + 1.0).ceil().i64().min(SIDE - 1);
-        mut py := y0;
-        while py <= y1 {
-            mut px := x0;
-            while px <= x1 {
-                dx := px.f64() - x;
-                dy := py.f64() - y;
-                c := (r + 0.5 - (dx * dx + dy * dy).sqrt()).max(0.0).min(1.0) * a;
-                if c > 0.004 {
-                    at := ((py * SIDE + px) * 4).u64();
-                    q := (c * 256.0).i64().u64().min(256);
-                    self.px[at] = ((self.px[at].u64() * (256 - q) + col[2] * q) >> 8).u8();
-                    self.px[at + 1] = ((self.px[at + 1].u64() * (256 - q) + col[1] * q) >> 8).u8();
-                    self.px[at + 2] = ((self.px[at + 2].u64() * (256 - q) + col[0] * q) >> 8).u8();
-                    self.px[at + 3] = ((self.px[at + 3].u64() * (256 - q) + 255 * q) >> 8).u8();
-                }
-                px += 1;
+    fn stamp(&mut self, s: &Stamps, x: f64, y: f64, big: bool, c: Ink, a: u64) {
+        fx := x.floor();
+        fy := y.floor();
+        if fx < 3.0 || fy < 3.0 || fx > SIDE.f64() - 4.0 || fy > SIDE.f64() - 4.0 { return; }
+        n := (if big { 16u64 } else { 0u64 }) + ((y - fy) * 4.0).i64().u64() * 4 + ((x - fx) * 4.0).i64().u64();
+        base := (fy.i64() * SIDE + fx.i64()).u64() - 2 * SIDE.u64() - 2;
+        for k in s.from[n]..s.from[n + 1] { self.mix(base + s.off[k], c, (s.q[k] * a) >> 8); }
+    }
+
+    // A round glow, solid in the middle and gone at the edge.
+    fn glow(&mut self, r: f64, fall: &[f64], c: Ink, a: f64) {
+        if a < 0.01 { return; }
+        n := r.i64().min(SIDE / 2 - 1);
+        rr := n * n;
+        mut q := []u64();
+        for f in fall { q.push((f.* * a * 256.0).i64().u64()); }
+        for dy in 0 - n..n + 1 {
+            row := (SIDE / 2 + dy) * SIDE + SIDE / 2;
+            for dx in 0 - n..n + 1 {
+                d := dx * dx + dy * dy;
+                if d < rr { self.mix((row + dx).u64(), c, q[(d * 256 / rr).u64()]); }
             }
-            py += 1;
+        }
+    }
+
+    // The slower / faster arrows beside the shape.
+    fn arrow(&mut self, x: f64, y: f64, dir: f64, h: f64, a: f64) {
+        n := (h * 1.1).i64();
+        for i in n {
+            half := h * (1.0 - i.f64() / n.f64());
+            mut dy := 0.0 - half.ceil();
+            while dy <= half.ceil() {
+                px := (x + dir * i.f64()).round().i64();
+                py := (y + dy).round().i64();
+                if px >= 0 && px < SIDE && py >= 0 && py < SIDE { self.mix((py * SIDE + px).u64(), ink(232.0, 232.0, 232.0), ((half + 0.5 - dy.abs()).max(0.0).min(1.0) * a * 256.0).i64().u64()); }
+                dy += 1.0;
+            }
         }
     }
 
@@ -89,49 +198,203 @@ impl Canvas {
         mut size := []u8[0; 8];
         put(&mut size, 0, SIDE, 4);
         put(&mut size, 4, SIDE, 4);
+        mut at := []u8[0; 8];
+        put(&mut at, 0, self.x, 4);
+        put(&mut at, 4, self.y, 4);
         from := []u8[0; 8];
         blend := []u8[0, 0, 255, 1];
         unsafe {
-            RtlMoveMemory(self.bits, self.px.cptr(), self.px.len());
-            _ := UpdateLayeredWindow(self.hwnd, 0, CPtr::null(), size.cptr(), self.dc, from.cptr(), 0, blend.cptr(), 2);
+            _ := UpdateLayeredWindow(self.hwnd, 0, at.cptr(), size.cptr(), self.dc, from.cptr(), 0, blend.cptr(), 2);
         }
     }
 }
 
+fn colour(state: u64) -> []f64 {
+    if state == LISTEN { return [255.0, 62.0, 62.0]; }
+    if state == THINK { return [186.0, 108.0, 255.0]; }
+    if state == SPEAK { return [255.0, 168.0, 66.0]; }
+    [222.0, 230.0, 240.0]
+}
+
 fn main() -> u64 {
     unsafe { _ := SetProcessDpiAwarenessContext(u64::MAX - 3); }
-    mut c := canvas(1100, 120);
-    unsafe { _ := ShowWindow(c.hwnd, 4); }
-    mut msg := []u8[0; 64];
-    red := [255.0, 70.0, 60.0];
-    purple := [176.0, 64.0, 255.0];
-    t0 := host::now_ms();
-    mut last := t0;
+    mut c := canvas();
+    shapes := solids();
+    mid := SIDE.f64() / 2.0;
+    // Each dot is pulled to its place by a spring. A new state only moves the places, so nothing can jump,
+    // also when he presses the key half way.
+    mut x := []f64[0.0; DOTS];
+    mut y := []f64[0.0; DOTS];
+    mut vx := []f64[0.0; DOTS];
+    mut vy := []f64[0.0; DOTS];
+    mut luck := []f64();                 // ten fixed random numbers per dot
+    for i in DOTS { for k in 11 { luck.push(chance(i, k.f64())); } }
+    marks := stamps();
+    mut halo := []f64();                 // how a glow fades from the middle outward
+    mut ball := []f64();
+    for i in 256 {
+        d := (i.f64() / 256.0).sqrt();
+        halo.push((1.0 - d) * (1.0 - d));
+        ball.push(((1.0 - d) / 0.7).min(1.0).pow(2.0));
+    }
+    mut state := CLOSED;
+    mut here := 0.0;                     // how present the circle is
+    mut shaped := 0.0;                   // 0 = ring, 1 = 4D shape: glow and core follow it
+    mut arrows := 0.0;
+    mut col := colour(1);
+    mut radius := 37.0;
+    mut level := 0.0;
+    mut voice := 0.0;
+    mut t := 0.0;
+    mut quiet := 0.0;                    // seconds without a word from the app: it is gone, so go too
+    mut clicks: u64 = 0;
+    mut held := false;
+    mut moved := false;
+    mut from_x: i64 = 0;
+    mut from_y: i64 = 0;
+    mut last := host::now_ms();
     mut frames: u64 = 0;
     mut worst: u64 = 0;
+    mut slow: u64 = 0;
+    mut leap := 0.0;
     mut draw: u64 = 0;
-    while host::now_ms() - t0 < 6000 {
-        unsafe { while PeekMessageA(msg.cptr_mut(), 0, 0, 0, 1) != 0 { _ := DispatchMessageA(msg.cptr()); } }
-        now := host::now_ms();
-        if frames > 5 { worst = worst.max(now - last); }
-        last = now;
-        t := (now - t0).f64() / 1000.0;
-        turn := smooth((t - 3.0) / 0.6);
-        mut col := []u64[0; 3];
-        for k in 3 { col[k] = (red[k] + (purple[k] - red[k]) * turn).round().i64().u64(); }
-        c.wipe();
-        for i in DOTS {
-            a := TAU * i.f64() * 0.61803398875 + t * 0.5;
-            wob := (i.f64() * 12.9898).sin();
-            come := smooth((t - 0.25 * (wob + 1.0)) / 0.8);
-            r := (62.0 - 14.0 * turn) + 8.0 * wob * (t * 1.3 + i.f64()).sin() + (1.0 - come) * 110.0;
-            c.dot(SIDE.f64() / 2.0 + r * a.cos(), SIDE.f64() / 2.0 + r * a.sin(), 1.1, &col, 0.75 * come);
+    mut show: u64 = 0;
+    mut run := true;
+    mut msg := []u8[0; 64];
+    while run {
+        unsafe {
+            while PeekMessageA(msg.cptr_mut(), 0, 0, 0, 1) != 0 {
+                kind := get(&msg, 8, 4);
+                wp := get(&msg, 16, 8);
+                lp := get(&msg, 24, 8);
+                sx := signed(get(&msg, 36, 4), 32);
+                sy := signed(get(&msg, 40, 4), 32);
+                mut event: u64 = 0;
+                if kind >= 0x8001 && kind <= 0x8005 { quiet = 0.0; }
+                if kind == 0x8001 {
+                    if wp != CLOSED && here <= 0.0 {      // from nothing: the dust starts far out, all around
+                        for i in DOTS {
+                            a := TAU * luck[i * 11 + 3];
+                            r := 150.0 + 150.0 * luck[i * 11 + 4];
+                            x[i] = r * a.cos(); y[i] = r * a.sin(); vx[i] = 0.0; vy[i] = 0.0;
+                        }
+                        col = colour(wp);
+                        shaped = if wp >= THINK { 1.0 } else { 0.0 };
+                        _ := ShowWindow(c.hwnd, 4);
+                        last = host::now_ms();
+                    }
+                    state = wp;
+                } else if kind == 0x8002 { level = (wp.f64() / 1000.0).min(1.0); }
+                else if kind == 0x8003 { radius = wp.f64().max(16.0).min(240.0); }
+                else if kind == 0x8004 { c.x = signed(lp, 32) - SIDE / 2; c.y = signed(lp >> 32, 32) - SIDE / 2; }
+                else if kind == 0x8005 { run = false; }
+                else if kind == 0x201 || kind == 0x203 {
+                    held = true; moved = false; from_x = sx; from_y = sy;
+                    _ := SetCapture(c.hwnd);
+                    if kind == 0x203 { event = 4; held = false; }
+                } else if kind == 0x200 && held {
+                    if moved || (sx - from_x).abs() + (sy - from_y).abs() > 7 {
+                        moved = true;
+                        c.x += sx - from_x; c.y += sy - from_y; from_x = sx; from_y = sy;
+                    }
+                } else if kind == 0x202 {
+                    _ := ReleaseCapture();
+                    dx := (sx - c.x - SIDE / 2).f64();
+                    if held { event = if moved { 5 } else if dx.abs() <= radius * 1.15 { 1 } else if dx < 0.0 { 2 } else { 3 }; }
+                    held = false;
+                } else if kind == 0x20A {
+                    radius = (radius * (1.1).pow(signed(wp >> 16, 16).f64() / 120.0)).max(16.0).min(240.0);
+                    event = 6;
+                    _ := SetPropA(c.hwnd, "BorgSize\0".cstr(), radius.round().i64().u64());
+                }
+                if event != 0 { clicks += 1; _ := SetPropA(c.hwnd, "BorgClick\0".cstr(), clicks * 8 + event); }
+                _ := DispatchMessageA(msg.cptr());
+            }
         }
-        draw += host::now_ms() - now;
+        now := host::now_ms();
+        real := (now - last).f64() / 1000.0;
+        dt := real.min(0.034);
+        if frames > 5 && here > 0.0 { worst = worst.max(now - last); if now - last > 34 { slow += 1; } }
+        last = now;
+        quiet += real.min(1.0);
+        if quiet > 60.0 { break; }
+        if state == CLOSED && here <= 0.0 {
+            unsafe { _ := ShowWindow(c.hwnd, 0); _ := MsgWaitForMultipleObjects(0, 0, 0, 1000, 0x1FF); }
+            continue;
+        }
+        t += dt;
+        here = if state == CLOSED { (here - dt / 0.7).max(0.0) } else { (here + dt / 0.6).min(1.0) };
+        glide := 1.0 - (0.0 - 5.0 * dt).exp();
+        goal := colour(if state == CLOSED { 1 } else { state });
+        if state != CLOSED {
+            for k in 3 { col[k] += (goal[k] - col[k]) * glide; }
+            shaped += ((if state >= THINK { 1.0 } else { 0.0 }) - shaped) * glide;
+        }
+        arrows += ((if state == SPEAK { 1.0 } else { 0.0 }) - arrows) * glide;
+        voice += ((if state == LISTEN { level } else { 0.0 }) - voice) * (1.0 - (0.0 - 14.0 * dt).exp());
+        full := ink(col[0], col[1], col[2]);
+        dark := ink(col[0] * 0.62, col[1] * 0.62, col[2] * 0.62);
+        up := 0.62 * shaped;
+        pale := ink(col[0] + (255.0 - col[0]) * up, col[1] + (255.0 - col[1]) * up, col[2] + (255.0 - col[2]) * up);
+        unsafe { RtlZeroMemory(c.bits, (SIDE * SIDE * 4).u64()); }
+        solid := smooth(here);
+        // Barely there, so that a click on the empty middle is a click on the circle.
+        hit := (radius * 1.2).i64();
+        for dy in 0 - hit..hit + 1 {
+            half := ((hit * hit - dy * dy).f64().sqrt()).i64();
+            for dx in 0 - half..half + 1 { unsafe { c.px.add(((SIDE / 2 + dy) * SIDE + SIDE / 2 + dx).u64()).write(0x01010101); } }
+        }
+        c.glow(radius * 1.45, &halo, full, 0.75 * shaped * solid);
+        c.glow(radius * 0.72, &ball, dark, 0.8 * (1.0 - shaped) * solid * smooth((here - 0.5) * 2.0));
+        turn := t * 1.1;
+        (ca, sa, cb, sb) := ((turn * 0.7).cos(), (turn * 0.7).sin(), (turn * 0.45).cos(), (turn * 0.45).sin());
+        (cc, sc, cd, sd) := ((turn * 0.3).cos(), (turn * 0.3).sin(), (turn * 0.21).cos(), (turn * 0.21).sin());
+        shape := &shapes[(t / 6.0).i64().u64() % shapes.len()];
+        for i in DOTS {
+            mut gx := 0.0;
+            mut gy := 0.0;
+            if state == CLOSED {
+                a := TAU * luck[i * 11 + 3];
+                r := 150.0 + 150.0 * luck[i * 11 + 4];
+                gx = r * a.cos(); gy = r * a.sin();
+            } else if state >= THINK {
+                e := (i % (shape.len() / 8)) * 8;
+                f := luck[i * 11 + 5];
+                p0 := shape[e] + (shape[e + 4] - shape[e]) * f;
+                p1 := shape[e + 1] + (shape[e + 5] - shape[e + 1]) * f;
+                p2 := shape[e + 2] + (shape[e + 6] - shape[e + 2]) * f;
+                p3 := shape[e + 3] + (shape[e + 7] - shape[e + 3]) * f;
+                qx := p0 * ca - p3 * sa;
+                qw := p0 * sa + p3 * ca;
+                qz := p1 * sb + p2 * cb;
+                k := 1.75 * radius / (2.4 - (qz * sc + qw * cc));
+                gx = (qx * cd - (qz * cc - qw * sc) * sd) * k;
+                gy = (p1 * cb - p2 * sb) * k;
+            } else {
+                a := TAU * luck[i * 11 + 1] + t * 0.25;
+                wide := (luck[i * 11 + 2] + luck[i * 11 + 6] + luck[i * 11 + 7] - 1.5) * 0.3;
+                r := radius * (0.95 + wide + 0.03 * (t * 1.7 + i.f64()).sin()) * (1.0 + 0.4 * voice);
+                gx = r * a.cos(); gy = r * a.sin();
+            }
+            w := if state == CLOSED { 3.5 } else { 7.5 } + 3.5 * luck[i * 11 + 8];
+            vx[i] += (w * w * (gx - x[i]) - 2.0 * w * vx[i]) * dt;
+            vy[i] += (w * w * (gy - y[i]) - 2.0 * w * vy[i]) * dt;
+            leap = leap.max((vx[i] * vx[i] + vy[i] * vy[i]).sqrt() * dt);
+            x[i] += vx[i] * dt;
+            y[i] += vy[i] * dt;
+            c.stamp(&marks, mid + x[i], mid + y[i], luck[i * 11 + 9] > 0.5, pale, (solid * (0.6 + 0.4 * luck[i * 11 + 10]) * 256.0).i64().u64());
+        }
+        if arrows > 0.01 {
+            c.arrow(mid - radius * 1.55, mid, -1.0, radius * 0.24, arrows * solid);
+            c.arrow(mid + radius * 1.55, mid, 1.0, radius * 0.24, arrows * solid);
+        }
+        drawn := host::now_ms();
         c.show();
+        draw += drawn - now;
+        show += host::now_ms() - drawn;
         unsafe { _ := DwmFlush(); }
         frames += 1;
     }
-    println(f"{frames} pictures in 6 s, worst gap {worst} ms, drawing {draw / frames.max(1)} ms each");
+    println(f"{frames} pictures, worst gap {worst} ms, {slow} over 34 ms, drawing {draw * 10 / frames.max(1)} and showing {show * 10 / frames.max(1)} tenths of a ms, biggest step of a dot {leap.round().i64()} px");
     0
 }
