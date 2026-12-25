@@ -1,9 +1,13 @@
 module borg_circle;
+use env;
 use host;
 
 // The floating Borg circle: a see-through window of its own, drawn here point by point.
+// Started with "edge" it is the glow along the screen, with "frost" the blurred sheet behind the big window,
+// with "wind" the particles that fly between circle and window. Each is its own process, so none can hold up another.
 // Windows' ready-made "Static" class needs no window procedure; everything is read from the message queue.
-// The app talks to it with posted messages (0x8001 state (and 1 = softly, without dust), 0x8002 voice level, 0x8003 radius, 0x8004 centre, 0x8005 quit)
+// The app talks to it with posted messages (0x8001 state (and 1 = softly, without dust), 0x8002 voice level, 0x8003 radius, 0x8004 centre, 0x8005 quit,
+// 0x8006 colour of helper 0 to 3, 0 = gone)
 // and reads clicks from the window property BorgClick: count * 8 + 1 centre, 2 left arrow, 3 right arrow, 4 double, 5 moved, 6 resized.
 extern "C" lib "user32" fn CreateWindowExA(ex: u32, class: CStr, title: CStr, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, app: u64, data: u64) -> u64;
 extern "C" lib "user32" fn UpdateLayeredWindow(hwnd: u64, screen: u64, at: CPtr, size: CPtr, dc: u64, from: CPtr, key: u32, blend: CPtr, flags: u32) -> i32;
@@ -20,6 +24,18 @@ extern "C" lib "gdi32" fn CreateDIBSection(dc: u64, info: CPtr, usage: u32, bits
 extern "C" lib "gdi32" fn SelectObject(dc: u64, thing: u64) -> u64;
 extern "C" lib "kernel32" fn RtlZeroMemory(to: u64, n: u64);
 extern "C" lib "dwmapi" fn DwmFlush() -> i32;
+extern "C" lib "dwmapi" fn DwmGetWindowAttribute(hwnd: u64, what: u32, out: CMutPtr, n: u32) -> i32;
+extern "C" lib "dwmapi" fn DwmSetWindowAttribute(hwnd: u64, what: u32, v: CPtr, n: u32) -> i32;
+extern "C" lib "gdi32" fn SetStretchBltMode(dc: u64, mode: i32) -> i32;
+extern "C" lib "gdi32" fn StretchBlt(to: u64, x: i32, y: i32, w: i32, h: i32, from: u64, fx: i32, fy: i32, fw: i32, fh: i32, op: u32) -> i32;
+extern "C" lib "user32" fn GetSystemMetrics(what: i32) -> i32;
+extern "C" lib "user32" fn SetWindowDisplayAffinity(hwnd: u64, kind: u32) -> i32;
+extern "C" lib "user32" fn SetWindowCompositionAttribute(hwnd: u64, data: CPtr) -> i32;
+extern "C" lib "user32" fn GetLayeredWindowAttributes(hwnd: u64, key: u64, alpha: CMutPtr, flags: u64) -> i32;
+extern "C" lib "user32" fn SetWindowPos(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
+extern "C" lib "user32" fn GetWindow(hwnd: u64, which: u32) -> u64;
+extern "C" lib "user32" fn IsWindowVisible(hwnd: u64) -> i32;
+extern "C" lib "user32" fn IsIconic(hwnd: u64) -> i32;
 
 const SIDE: i64 = 620;
 const DOTS: u64 = 2400;
@@ -97,7 +113,7 @@ fn solids() -> [][]f64 {
     out
 }
 
-struct Canvas { hwnd: u64, dc: u64, bits: u64, px: *mut u32, x: i64, y: i64 }
+struct Canvas { hwnd: u64, dc: u64, bits: u64, px: *mut u32, w: i64, h: i64, x: i64, y: i64, a: u64 = 255 }
 
 $copy struct Ink { rb: u64, ag: u64 }
 
@@ -106,7 +122,7 @@ fn ink(r: f64, g: f64, b: f64) -> Ink { Ink { rb: (r.i64().u64() << 16) | b.i64(
 // Two sizes of dot at sixteen places between the points: which points they cover, and how much.
 struct Stamps { from: []u64, off: []u64, q: []u64 }
 
-fn stamps() -> Stamps {
+fn stamps(wide: i64) -> Stamps {
     mut s := Stamps { from: []u64(), off: []u64(), q: []u64() };
     for n in 32 {
         s.from.push(s.off.len());
@@ -118,7 +134,7 @@ fn stamps() -> Stamps {
                 dx := x.f64() - cx;
                 dy := y.f64() - cy;
                 q := (r + 0.5 - (dx * dx + dy * dy).sqrt()).max(0.0).min(1.0);
-                if q > 0.02 { s.off.push(y * SIDE.u64() + x); s.q.push((q * 256.0).i64().u64()); }
+                if q > 0.02 { s.off.push(y * wide.u64() + x); s.q.push((q * 256.0).i64().u64()); }
             }
         }
     }
@@ -126,28 +142,36 @@ fn stamps() -> Stamps {
     s
 }
 
-fn canvas() -> Canvas {
+fn bitmap(w: i64, h: i64) -> (u64, u64) {
     mut info := []u8[0; 44];
     put(&mut info, 0, 40, 4);
-    put(&mut info, 4, SIDE, 4);
-    put(&mut info, 8, 0 - SIDE, 4);
+    put(&mut info, 4, w, 4);
+    put(&mut info, 8, 0 - h, 4);
     put(&mut info, 12, 1, 2);
     put(&mut info, 14, 32, 2);
     mut bits := []u8[0; 8];
     unsafe {
-        // layered, on top, no taskbar button, never takes the focus; Static with "tell me about clicks"
-        hwnd := CreateWindowExA(0x08080088, "Static\0".cstr(), "Borg circle\0".cstr(), 0x80000100, 0, 0, SIDE.i32(), SIDE.i32(), 0, 0, 0, 0);
         dc := CreateCompatibleDC(0);
         map := CreateDIBSection(dc, info.cptr(), 0, bits.cptr_mut(), 0, 0);
         SelectObject(dc, map);
-        Canvas { hwnd, dc, bits: get(&bits, 0, 8), px: from_exposed<u32>(get(&bits, 0, 8)), x: 0, y: 0 }
+        (dc, get(&bits, 0, 8))
+    }
+}
+
+// Layered, no taskbar button, never takes the focus. `more`: 8 = on top, 0x20 = the mouse goes through it.
+fn canvas(title: &str, more: u32, w: i64, h: i64) -> Canvas {
+    (dc, bits) := bitmap(w, h);
+    unsafe {
+        // Static with "tell me about clicks"
+        hwnd := CreateWindowExA(0x08080080 | more, "Static\0".cstr(), title.cstr(), 0x80000100, 0, 0, w.i32(), h.i32(), 0, 0, 0, 0);
+        Canvas { hwnd, dc, bits, px: from_exposed<u32>(bits), w, h, x: 0, y: 0, .. }
     }
 }
 
 impl Canvas {
     // Lays colour `c` over one point, `q` of 256 solid. Two channels per multiplication: this runs 20,000 times a picture.
     fn mix(&mut self, at: u64, c: Ink, q: u64) {
-        if at >= (SIDE * SIDE).u64() { return; }
+        if at >= (self.w * self.h).u64() { return; }
         spot := unsafe { self.px.add(at) };
         o := unsafe { spot.read() }.u64();
         p := 256 - q;
@@ -157,9 +181,9 @@ impl Canvas {
     fn stamp(&mut self, s: &Stamps, x: f64, y: f64, big: bool, c: Ink, a: u64) {
         fx := x.floor();
         fy := y.floor();
-        if fx < 3.0 || fy < 3.0 || fx > SIDE.f64() - 4.0 || fy > SIDE.f64() - 4.0 { return; }
+        if fx < 3.0 || fy < 3.0 || fx > self.w.f64() - 4.0 || fy > self.h.f64() - 4.0 { return; }
         n := (if big { 16u64 } else { 0u64 }) + ((y - fy) * 4.0).i64().u64() * 4 + ((x - fx) * 4.0).i64().u64();
-        base := (fy.i64() * SIDE + fx.i64()).u64() - 2 * SIDE.u64() - 2;
+        base := (fy.i64() * self.w + fx.i64()).u64() - 2 * self.w.u64() - 2;
         for k in s.from[n]..s.from[n + 1] { self.mix(base + s.off[k], c, (s.q[k] * a) >> 8); }
     }
 
@@ -194,15 +218,17 @@ impl Canvas {
         }
     }
 
+    fn wipe(&self) { unsafe { RtlZeroMemory(self.bits, (self.w * self.h * 4).u64()); } }
+
     fn show(&self) {
         mut size := []u8[0; 8];
-        put(&mut size, 0, SIDE, 4);
-        put(&mut size, 4, SIDE, 4);
+        put(&mut size, 0, self.w, 4);
+        put(&mut size, 4, self.h, 4);
         mut at := []u8[0; 8];
         put(&mut at, 0, self.x, 4);
         put(&mut at, 4, self.y, 4);
         from := []u8[0; 8];
-        blend := []u8[0, 0, 255, 1];
+        blend := []u8[0, 0, self.a.u8(), 1];
         unsafe {
             _ := UpdateLayeredWindow(self.hwnd, 0, at.cptr(), size.cptr(), self.dc, from.cptr(), 0, blend.cptr(), 2);
         }
@@ -216,9 +242,302 @@ fn colour(state: u64) -> []f64 {
     [222.0, 230.0, 240.0]
 }
 
+struct Post { kind: u64, wp: u64, lp: u64 }
+
+// The next word from the app, if there is one. The mouse never lands on these windows.
+fn post() -> Post? {
+    mut msg := []u8[0; 64];
+    unsafe {
+        while PeekMessageA(msg.cptr_mut(), 0, 0, 0, 1) != 0 {
+            kind := get(&msg, 8, 4);
+            if kind >= 0x8001 && kind <= 0x8009 { return Some(Post { kind, wp: get(&msg, 16, 8), lp: get(&msg, 24, 8) }); }
+            _ := DispatchMessageA(msg.cptr());
+        }
+    }
+    None
+}
+
+fn rest(ms: u32) { unsafe { _ := MsgWaitForMultipleObjects(0, 0, 0, ms, 0x1FF); } }
+
+fn rgb(v: u64) -> []f64 { [((v >> 16) & 255).f64(), ((v >> 8) & 255).f64(), (v & 255).f64()] }
+
+// The glow along the screen: slow waves, ripples with his voice. 0x8001 state (6 = screen recording), 0x8002 voice,
+// 0x8006 another colour (0 = the one of the state).
+fn edge() {
+    sw := unsafe { GetSystemMetrics(0) }.i64();
+    sh := unsafe { GetSystemMetrics(1) }.i64();
+    base := sw.f64() * 0.014;
+    deep := ((base * 3.2) / 3.0).i64() * 3;
+    mut sides := []Canvas();
+    mut small := [](u64, u64)();         // painted at a third of the size, Windows stretches it: nine times less work
+    for i in 4 {
+        w := if i < 2 { sw } else { deep };
+        h := if i < 2 { deep } else { sh };
+        mut c := canvas("Borg edge\0", 0x28, w, h);
+        c.x = if i == 3 { sw - deep } else { 0 };
+        c.y = if i == 1 { sh - deep } else { 0 };
+        sides.push(c);
+        small.push(bitmap(w / 3, h / 3));
+    }
+    mut state := CLOSED;
+    mut level := 0.0;
+    mut other: u64 = 0;
+    mut quiet := 0.0;
+    mut seen := 0.0;
+    mut alpha := 0.0;
+    mut energy := 0.0;
+    mut shown := false;
+    mut col := colour(1);
+    mut t := 0.0;
+    mut last := host::now_ms();
+    while quiet < 12.0 {
+        while true {
+            Some(m) := post() else { break; };
+            quiet = 0.0;
+            if m.kind == 0x8001 {
+                if (m.wp == 6) != (state == 6) { for c in &sides { unsafe { _ := SetWindowDisplayAffinity(c.hwnd, if m.wp == 6 { 0x11 } else { 0 }); } } }
+                state = m.wp;
+            } else if m.kind == 0x8002 { level = m.wp.f64() / 1000.0; }
+            else if m.kind == 0x8006 { other = m.wp; }
+            else if m.kind == 0x8005 { return; }
+        }
+        now := host::now_ms();
+        real := (now - last).f64() / 1000.0;
+        dt := real.min(0.05);
+        last = now;
+        quiet += real.min(1.0);
+        t += dt;
+        glide := 1.0 - (0.0 - 3.0 * dt).exp();
+        goal := if state == 6 { [255.0, 36.0, 54.0] } else if other != 0 { rgb(other) } else { colour(if state == CLOSED { 1 } else { state }) };
+        want := if state == LISTEN { 0.55 } else if state == THINK || state == SPEAK { 0.48 } else if state == 6 { 0.42 + 0.22 * (t * 3.0).sin() } else { 0.0 };
+        if want > 0.0 { for k in 3 { col[k] += (goal[k] - col[k]) * (if shown { glide } else { 1.0 }); } }
+        alpha += (want - alpha) * glide;
+        seen = if want > 0.0 { (seen + dt / 0.35).min(1.0) } else { (seen - dt / 0.6).max(0.0) };
+        voice := if state == LISTEN { level } else { 0.0 };
+        energy += (voice - energy) * (1.0 - (0.0 - (if voice > energy { 20.0 } else { 4.0 }) * dt).exp());
+        if seen <= 0.0 && want <= 0.0 {
+            if shown { shown = false; for c in &sides { unsafe { _ := ShowWindow(c.hwnd, 0); } } }
+            rest(1000);
+            last = host::now_ms();
+            continue;
+        }
+        // How solid each depth is: eight soft layers on top of each other.
+        q := (alpha / 8.0 * 1.6).min(1.0);
+        mut ink := []u32();
+        for i in 257 {
+            a := (1.0 - (1.0 - q).pow(i.f64() / 32.0)) * smooth(seen);
+            ink.push((((a * 255.0).i64().u64() << 24) | ((a * col[0]).i64().u64() << 16) | ((a * col[1]).i64().u64() << 8) | (a * col[2]).i64().u64()).u32());
+        }
+        for s in 4 {
+            w := sides[s].w / 3;
+            h := sides[s].h / 3;
+            along := if s < 2 { w } else { h };
+            off := if s == 0 { 0.0 } else if s == 3 { sw.f64() } else if s == 1 { (sw + sh).f64() } else { (2 * sw + sh).f64() };
+            px := unsafe { from_exposed<u32>(small[s].1) };
+            for i in along {
+                // the waves are 1.5 times wider than in the old app's units: his screen shows 150 %
+                g := (off + i.f64() * 3.0) / 1.5;
+                mut d := 1.0 + 0.30 * (g / 170.0 + t * 0.7).sin() + 0.18 * (g / 83.0 - t * 1.1).sin();
+                if energy > 0.01 { d += energy * (1.1 + 0.6 * (g / 45.0 + t * 7.0).sin() + 0.4 * (g / 23.0 - t * 11.0).sin()); }
+                d = (d * base).max(3.0).min(deep.f64() - 1.0);
+                fall := 8.0 * 32.0 * 3.0 / d;
+                mut v := 272.0 - fall * 0.5;
+                for y in deep / 3 {
+                    k := v.min(256.0).max(0.0).i64().u64();
+                    at := if s == 0 { y * w + i } else if s == 1 { (h - 1 - y) * w + i } else if s == 2 { i * w + y } else { i * w + w - 1 - y };
+                    unsafe { px.add(at.u64()).write(ink[k]); }
+                    v -= fall;
+                }
+            }
+            unsafe {
+                _ := SetStretchBltMode(sides[s].dc, 3);
+                _ := StretchBlt(sides[s].dc, 0, 0, sides[s].w.i32(), sides[s].h.i32(), small[s].0, 0, 0, w.i32(), h.i32(), 0xCC0020);
+            }
+            sides[s].show();
+        }
+        if !shown { shown = true; for c in &sides { unsafe { _ := ShowWindow(c.hwnd, 4); } } }
+        // Slow waves need few pictures: 12 a second when calm, 20 while something changes.
+        calm := energy < 0.01 && seen >= 1.0 && (goal[0] - col[0]).abs() + (goal[1] - col[1]).abs() + (goal[2] - col[2]).abs() < 12.0;
+        for _ in if calm { 5u64 } else { 3 } { unsafe { _ := DwmFlush(); } }
+    }
+}
+
+// The blurred grey sheet: stays right under the big window by itself, as see-through as the window is. 0x8006 = which window.
+fn frost() {
+    sw := unsafe { GetSystemMetrics(0) }.i64();
+    sh := unsafe { GetSystemMetrics(1) }.i64();
+    mut c := canvas("Borg frost\0", 0x20, sw, sh);
+    for i in (sw * sh).u64() { unsafe { c.px.add(i).write(0x32202123); } }      // grey 165 170 180, 50 of 255 solid
+    unsafe {
+        for (what, v) in [(20u32, 1i64), (33, 2), (38, 1), (34, 0xFFFFFFFE)] {
+            mut b := []u8[0; 4];
+            put(&mut b, 0, v, 4);
+            _ := DwmSetWindowAttribute(c.hwnd, what, b.cptr(), 4);
+        }
+        mut accent := []u8[0; 16];
+        accent[0] = 3;
+        mut data := []u8[0; 24];
+        put(&mut data, 0, 19, 4);
+        put(&mut data, 8, (&accent[0]).ptr().expose().i64(), 8);
+        put(&mut data, 16, 16, 8);
+        _ := SetWindowCompositionAttribute(c.hwnd, data.cptr());
+    }
+    mut target: u64 = 0;
+    mut quiet := 0.0;
+    mut shown := false;
+    mut was := []i64[0; 5];
+    mut last := host::now_ms();
+    while quiet < 12.0 {
+        while true {
+            Some(m) := post() else { break; };
+            quiet = 0.0;
+            if m.kind == 0x8006 { target = m.wp; }
+            if m.kind == 0x8005 { return; }
+        }
+        now := host::now_ms();
+        quiet += ((now - last).f64() / 1000.0).min(1.0);
+        last = now;
+        up := target != 0 && unsafe { IsWindowVisible(target) != 0 && IsIconic(target) == 0 };
+        mut r := []u8[0; 16];
+        mut a := []u8[255; 1];
+        if up { unsafe { _ := DwmGetWindowAttribute(target, 9, r.cptr_mut(), 16); _ := GetLayeredWindowAttributes(target, 0, a.cptr_mut(), 0); } }
+        x := signed(get(&r, 0, 4), 32);
+        y := signed(get(&r, 4, 4), 32);
+        w := (signed(get(&r, 8, 4), 32) - x).min(sw);
+        h := (signed(get(&r, 12, 4), 32) - y).min(sh);
+        if !up || w <= 0 || h <= 0 || a[0] == 0 {
+            if shown { shown = false; unsafe { _ := ShowWindow(c.hwnd, 0); } }
+            rest(if up { 8 } else { 60 });
+            continue;
+        }
+        solid := (a[0].i64() * 255 / 160).min(255);      // the window itself is 160 of 255 when fully there
+        next := [x, y, w, h, solid];
+        if next[..] != was[..] || !shown {
+            c.x = x; c.y = y; c.w = w; c.h = h; c.a = solid.u64();
+            c.show();
+            was = next.to_vec();
+        }
+        unsafe {
+            if !shown { _ := ShowWindow(c.hwnd, 4); shown = true; }
+            mut under := GetWindow(target, 2);
+            while under != 0 && under != c.hwnd && IsWindowVisible(under) == 0 { under = GetWindow(under, 2); }
+            if under != c.hwnd { _ := SetWindowPos(c.hwnd, target, 0, 0, 0, 0, 0x13); }
+            _ := DwmFlush();
+        }
+    }
+}
+
+// Dots that fly between the circle and the outline of the window. 0x8003 radius, 0x8004 centre of the circle,
+// 0x8006 corner and 0x8007 size of the window (y << 32 | x), then 0x8001: 1 circle -> outline, 2 outline -> circle,
+// 3 the outline bursts, 4 dust forms the outline, 5 stop.
+fn wind() {
+    sw := unsafe { GetSystemMetrics(0) }.i64();
+    sh := unsafe { GetSystemMetrics(1) }.i64();
+    mut c := canvas("Borg wind\0", 0x28, sw, sh);
+    marks := stamps(sw);
+    mut luck := []f64();
+    for i in DOTS { for k in 8 { luck.push(chance(i, k.f64())); } }
+    mut x := []f64[0.0; DOTS];
+    mut y := []f64[0.0; DOTS];
+    mut vx := []f64[0.0; DOTS];
+    mut vy := []f64[0.0; DOTS];
+    mut gx := []f64[0.0; DOTS];
+    mut gy := []f64[0.0; DOTS];
+    mut radius := 30.0;
+    mut mx := 0.0;
+    mut my := 0.0;
+    mut box := []f64[0.0; 4];
+    mut kind: u64 = 0;
+    mut begun: u64 = 0;
+    mut before := 0.0;                   // brightness when it turned round half way
+    mut light := 0.0;
+    mut quiet := 0.0;
+    mut last := host::now_ms();
+    white := ink(226.0, 232.0, 242.0);
+    while quiet < 12.0 {
+        while true {
+            Some(m) := post() else { break; };
+            quiet = 0.0;
+            lx := signed(m.lp, 32).f64();
+            ly := signed(m.lp >> 32, 32).f64();
+            if m.kind == 0x8003 { radius = m.wp.f64(); }
+            else if m.kind == 0x8004 { mx = lx; my = ly; }
+            else if m.kind == 0x8006 { box[0] = lx; box[1] = ly; }
+            else if m.kind == 0x8007 { box[2] = lx; box[3] = ly; }
+            else if m.kind == 0x8005 { return; }
+            else if m.kind == 0x8001 {
+                if m.wp == 5 { kind = 0; unsafe { _ := ShowWindow(c.hwnd, 0); } continue; }
+                fresh := kind == 0;
+                kind = m.wp;
+                before = if fresh { 0.0 } else { light };
+                for i in DOTS {
+                    s := &luck[i * 8..i * 8 + 8];
+                    a := TAU * s[1];
+                    cx := mx + radius * (0.84 + (s[2] + s[3] - 1.0) * 0.2) * a.cos();
+                    cy := my + radius * (0.84 + (s[2] + s[3] - 1.0) * 0.2) * a.sin();
+                    // a place on the outline, evenly spread
+                    far := s[4] * 2.0 * (box[2] + box[3]);
+                    mut ox := box[0];
+                    mut oy := box[1];
+                    if far < box[2] { ox += far; }
+                    else if far < box[2] + box[3] { ox += box[2]; oy += far - box[2]; }
+                    else if far < 2.0 * box[2] + box[3] { ox += far - box[2] - box[3]; oy += box[3]; }
+                    else { oy += far - 2.0 * box[2] - box[3]; }
+                    ox += (s[5] - 0.5) * 8.0;
+                    oy += (s[6] - 0.5) * 8.0;
+                    dx := ox - box[0] - box[2] / 2.0;
+                    dy := oy - box[1] - box[3] / 2.0;
+                    away := (200.0 + 280.0 * s[7]) / (dx * dx + dy * dy).sqrt().max(1.0);
+                    if fresh {
+                        x[i] = if kind == 1 { cx } else if kind == 4 { ox + dx * away } else { ox };
+                        y[i] = if kind == 1 { cy } else if kind == 4 { oy + dy * away } else { oy };
+                        vx[i] = 0.0; vy[i] = 0.0;
+                    }
+                    gx[i] = if kind == 2 { cx } else if kind == 3 { ox + dx * away } else { ox };
+                    gy[i] = if kind == 2 { cy } else if kind == 3 { oy + dy * away } else { oy };
+                }
+                begun = host::now_ms();
+                last = begun;
+                if fresh { c.wipe(); c.show(); unsafe { _ := ShowWindow(c.hwnd, 4); } }
+            }
+        }
+        now := host::now_ms();
+        real := (now - last).f64() / 1000.0;
+        dt := real.min(0.034);
+        last = now;
+        quiet += real.min(1.0);
+        if kind == 0 { rest(1000); last = host::now_ms(); continue; }
+        t := (now - begun).f64() / 1000.0;
+        light = before.max(smooth(t / 0.12)) * (1.0 - (if kind == 3 { smooth((t - 0.3) / 0.75) } else { smooth((t - 0.98) / 0.3) }));
+        if t > 1.3 { kind = 0; unsafe { _ := ShowWindow(c.hwnd, 0); } continue; }
+        c.wipe();
+        swirl := (TAU / 2.0 * (t / 1.1).min(1.0)).sin() * 34.0;
+        for i in DOTS {
+            s := &luck[i * 8..i * 8 + 8];
+            if t > s[0] * 0.22 {
+                w := 5.0 + 2.0 * s[3];
+                vx[i] += (w * w * (gx[i] - x[i]) - 2.0 * w * vx[i]) * dt;
+                vy[i] += (w * w * (gy[i] - y[i]) - 2.0 * w * vy[i]) * dt;
+                x[i] += vx[i] * dt;
+                y[i] += vy[i] * dt;
+            }
+            px := x[i] + swirl * (y[i] / 90.0 + t * 2.0 + s[6]).sin();
+            py := y[i] + swirl * (x[i] / 110.0 - t * 2.0 + s[5]).sin();
+            c.stamp(&marks, px, py, s[7] > 0.15, white, (light * (0.7 + 0.3 * s[2]) * 256.0).i64().u64());
+        }
+        c.show();
+        unsafe { _ := DwmFlush(); }
+    }
+}
+
 fn main() -> u64 {
     unsafe { _ := SetProcessDpiAwarenessContext(u64::MAX - 3); }
-    mut c := canvas();
+    args := env::args();
+    if args.len() == 2 {
+        if args[1] == "edge" { edge(); } else if args[1] == "frost" { frost(); } else { wind(); }
+        return 0;
+    }
+    mut c := canvas("Borg circle\0", 8, SIDE, SIDE);
     shapes := solids();
     mid := SIDE.f64() / 2.0;
     // Each dot is pulled to its place by a spring. A new state only moves the places, so nothing can jump,
@@ -229,7 +548,7 @@ fn main() -> u64 {
     mut vy := []f64[0.0; DOTS];
     mut luck := []f64();                 // ten fixed random numbers per dot
     for i in DOTS { for k in 11 { luck.push(chance(i, k.f64())); } }
-    marks := stamps();
+    marks := stamps(SIDE);
     mut way := []f64();                  // which way each dot lies on the ring
     for i in DOTS { a := TAU * luck[i * 11 + 1]; way.push(a.cos()); way.push(a.sin()); }
     mut halo := []f64();                 // how a glow fades from the middle outward
@@ -241,6 +560,9 @@ fn main() -> u64 {
     }
     mut state := CLOSED;
     mut soft := false;
+    mut helper := [][]f64();             // red, green, blue, how present
+    mut works := []bool[false; 4];
+    for _ in 4 { helper.push([0.0, 0.0, 0.0, 0.0]); }
     mut here := 0.0;                     // how present the circle is
     mut shaped := 0.0;                   // 0 = ring, 1 = 4D shape: glow and core follow it
     mut arrows := 0.0;
@@ -273,7 +595,7 @@ fn main() -> u64 {
                 sx := signed(get(&msg, 36, 4), 32);
                 sy := signed(get(&msg, 40, 4), 32);
                 mut event: u64 = 0;
-                if kind >= 0x8001 && kind <= 0x8005 { quiet = 0.0; }
+                if kind >= 0x8001 && kind <= 0x8006 { quiet = 0.0; }
                 if kind == 0x8001 {
                     if wp != CLOSED && here <= 0.0 {      // from nothing: the dust starts far out, all around
                         for i in DOTS {
@@ -292,6 +614,10 @@ fn main() -> u64 {
                 else if kind == 0x8003 { radius = wp.f64().max(16.0).min(240.0); }
                 else if kind == 0x8004 { c.x = signed(lp, 32) - SIDE / 2; c.y = signed(lp >> 32, 32) - SIDE / 2; }
                 else if kind == 0x8005 { run = false; }
+                else if kind == 0x8006 && wp < 4 {
+                    works[wp] = lp != 0;
+                    if lp != 0 { v := rgb(lp); for k in 3 { helper[wp][k] = v[k]; } }
+                }
                 else if kind == 0x201 || kind == 0x203 {
                     held = true; moved = false; from_x = sx; from_y = sy;
                     _ := SetCapture(c.hwnd);
@@ -340,7 +666,13 @@ fn main() -> u64 {
         dark := ink(col[0] * 0.62, col[1] * 0.62, col[2] * 0.62);
         up := 0.62 * shaped;
         pale := ink(col[0] + (255.0 - col[0]) * up, col[1] + (255.0 - col[1]) * up, col[2] + (255.0 - col[2]) * up);
-        unsafe { RtlZeroMemory(c.bits, (SIDE * SIDE * 4).u64()); }
+        mut inks := []Ink();
+        for h in 4 {
+            helper[h][3] += ((if works[h] { 1.0 } else { 0.0 }) - helper[h][3]) * glide;
+            f := helper[h][3];
+            inks.push(ink(col[0] + (helper[h][0] - col[0]) * f, col[1] + (helper[h][1] - col[1]) * f, col[2] + (helper[h][2] - col[2]) * f));
+        }
+        c.wipe();
         solid := smooth(here);
         // Barely there, so that a click on the empty middle is a click on the circle.
         hit := (radius * 1.2).i64();
@@ -394,7 +726,7 @@ fn main() -> u64 {
             leap = leap.max((vx[i] * vx[i] + vy[i] * vy[i]).sqrt() * dt);
             x[i] += vx[i] * dt;
             y[i] += vy[i] * dt;
-            c.stamp(&marks, mid + x[i] * grow, mid + y[i] * grow, luck[i * 11 + 9] > 0.5, pale, (solid * (0.4 + 0.45 * luck[i * 11 + 10]) * 256.0).i64().u64());
+            c.stamp(&marks, mid + x[i] * grow, mid + y[i] * grow, luck[i * 11 + 9] > 0.5, if i % 28 < 4 && helper[i % 28][3] > 0.02 { inks[i % 28] } else { pale }, (solid * (0.4 + 0.45 * luck[i * 11 + 10]) * 256.0).i64().u64());
         }
         if arrows > 0.01 {
             c.arrow(mid - radius * 1.55, mid, -1.0, radius * 0.24, arrows * solid);
