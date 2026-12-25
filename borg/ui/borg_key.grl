@@ -1,0 +1,95 @@
+module borg_key;
+use borg_paths;
+use env;
+use fs;
+use host;
+use process;
+
+// Catches the Copilot key (F23) and tells the app "down" and "up" (was keyhook.py). Runs on its own, one copy only, also when
+// the app is closed: then a press starts the app and opens the microphone once it listens. Every other key passes untouched.
+// `borg-key 50` is a test: other ports, and it starts nothing.
+extern "C" lib "user32" fn SetWindowsHookExA(kind: i32, f: extern "C" fn(i32, u64, u64) -> i64, app: u64, thread: u32) -> u64;
+extern "C" lib "user32" fn CallNextHookEx(h: u64, n: i32, w: u64, l: u64) -> i64;
+extern "C" lib "user32" fn GetMessageA(msg: CMutPtr, hwnd: u64, first: u32, last: u32) -> i32;
+extern "C" lib "user32" fn PostThreadMessageA(thread: u32, msg: u32, w: u64, l: u64) -> i32;
+extern "C" lib "user32" fn SetTimer(hwnd: u64, id: u64, ms: u32, f: u64) -> u64;
+extern "C" lib "user32" fn KillTimer(hwnd: u64, id: u64) -> i32;
+extern "C" lib "user32" fn keybd_event(key: u8, scan: u8, flags: u32, extra: u64);
+extern "C" lib "ws2_32" fn WSAStartup(version: u32, out: CMutPtr) -> i32;
+extern "C" lib "ws2_32" fn WSASocketW(family: i32, kind: i32, protocol: i32, info: u64, group: u32, flags: u32) -> u64;
+extern "C" lib "ws2_32" as "bind" fn ws_bind(s: u64, at: CPtr, n: i32) -> i32;
+extern "C" lib "ws2_32" as "sendto" fn ws_sendto(s: u64, data: CPtr, n: i32, flags: i32, to: CPtr, to_n: i32) -> i32;
+extern "C" lib "ws2_32" fn closesocket(s: u64) -> i32;
+extern "C" lib "kernel32" fn GetCurrentThreadId() -> u32;
+extern "C" lib "kernel32" fn GetCurrentProcess() -> u64;
+extern "C" lib "kernel32" fn SetPriorityClass(p: u64, class: u32) -> i32;
+
+// Must answer at once, or Windows lets the key through: it only leaves a note for the loop below.
+extern "C" fn hook(n: i32, w: u64, l: u64) -> i64 {
+    if n == 0 {
+        key := unsafe { from_exposed<u32>(l).read() };
+        if key == 0x86 {
+            unsafe { _ := PostThreadMessageA(GetCurrentThreadId(), 0x8001, if w == 0x100 || w == 0x104 { 1 } else { 0 }, 0); }
+            return 1;
+        }
+    }
+    unsafe { CallNextHookEx(0, n, w, l) }
+}
+
+fn at(port: u64) -> []u8 { []u8[2, 0, (port >> 8).u8(), (port & 255).u8(), 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0] }
+fn tell(line: u64, port: u64, word: &[u8]) { to := at(port); unsafe { _ := ws_sendto(line, word.cptr(), word.len().i32(), 0, to.cptr(), 16); } }
+
+// Takes a port of this PC for itself; 0 when somebody has it.
+fn take(port: u64) -> u64 {
+    s := unsafe { WSASocketW(2, 2, 17, 0, 0, 0x80) };
+    me := at(port);
+    if unsafe { ws_bind(s, me.cptr(), 16) } == 0 { return s; }
+    unsafe { _ := closesocket(s); }
+    0
+}
+
+// The app holds its port while it runs.
+fn running(port: u64) -> bool { s := take(port); if s == 0 { return true; } unsafe { _ := closesocket(s); } false }
+
+fn main() -> u64 {
+    args := env::args();
+    mut off: u64 = 0;
+    if args.len() > 1 { for c in args[1].bytes() { if c >= 48 && c <= 57 { off = off * 10 + (c - 48).u64(); } } }
+    app := 9878 + off;
+    mut room := []u8[0; 512];
+    unsafe { _ := WSAStartup(0x202, room.cptr_mut()); }
+    // Held as long as the program runs: taken = another copy is there.
+    if take(9880 + off) == 0 { return 0; }
+    unsafe { _ := SetPriorityClass(GetCurrentProcess(), 0x80); }
+    if unsafe { SetWindowsHookExA(13, hook, 0, 0) } == 0 { return 1; }
+    line := unsafe { WSASocketW(2, 2, 17, 0, 0, 0x80) };
+    mut held := false;
+    mut starting: u64 = 0;               // looks since the app was started, five a second
+    mut msg := []u8[0; 64];
+    while unsafe { GetMessageA(msg.cptr_mut(), 0, 0, 0) } > 0 {
+        kind := msg[8].u64() | (msg[9].u64() << 8);
+        if kind == 0x113 && starting > 0 {      // the app is on its way
+            starting += 1;
+            if starting < 1000 && running(app) { starting = 1000; }
+            else if starting == 1008 { tell(line, app, b"down"); }
+            else if starting == 1009 { tell(line, app, b"up"); }
+            if starting == 1009 || starting == 150 { starting = 0; unsafe { _ := KillTimer(0, (msg[16].u64() | (msg[17].u64() << 8) | (msg[18].u64() << 16) | (msg[19].u64() << 24))); } }
+        }
+        if kind != 0x8001 { continue; }
+        down := msg[16] == 1;
+        if down == held { continue; }           // Windows repeats a held key
+        held = down;
+        // Something between the Windows key and its release: the Start menu stays closed.
+        if down { unsafe { keybd_event(0xE8, 0, 0, 0); keybd_event(0xE8, 0, 2, 0); } }
+        if starting > 0 { continue; }
+        if !down { tell(line, app, b"up"); }
+        else if off > 0 || running(app) { tell(line, app, b"down"); }
+        else {
+            home := fs::join(&borg_paths::home(), b"Borg").bytes;
+            _ := host::spawn([fs::join(&home, b".venv/Scripts/pythonw.exe").bytes, fs::join(&home, b"borg_ui.py").bytes], process::environment_entries(), 1, 2);
+            starting = 1;
+            unsafe { _ := SetTimer(0, 0, 200, 0); }
+        }
+    }
+    0
+}
