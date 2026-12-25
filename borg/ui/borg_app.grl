@@ -2960,13 +2960,13 @@ impl Core {
     fn tools(&mut self, now: u64) {
         if self.meet_end.len() > 0 && (fs::exists(f"{self.meet_end}/done".bytes()) || now - self.meet_t > 120000) {
             d := mem::replace(&mut self.meet_end, "".to_string());
-            _ := apart(f"notepad.exe \"{slashes_back(&d)}\\transcript.md\"", "");
+            if self.seen { _ := apart(f"notepad.exe \"{slashes_back(&d)}\\transcript.md\"", ""); }
             self.ask(&f"[Call notes] A call was just transcribed to {d}/transcript.md and the file is now open on his screen. Do NOT read or summarise it yet. Just ask, as the last <say>: 'Your call notes are open. Do you want me to summarise them so you can send them?' If he says yes: read it, write {d}/summary.md (short summary, decisions, action items - who does what), open summary.md in Notepad (notepad.exe), and tell him in 1-2 sentences.");
         }
         if self.video_end.len() > 0 && now - self.video_t > 700 && (!fs::exists(f"{self.video_end}.stop".bytes()) || now - self.video_t > 25000) {
             v := mem::replace(&mut self.video_end, "".to_string());
             size := if Ok(m) := fs::metadata(v.bytes()) { m.size() } else { 0 };
-            if size > 1000 { self.note("Screen video saved in Videos, Borg."); _ := apart(f"explorer.exe /select,\"{slashes_back(&v)}\"", ""); } else { self.note("Screen recording failed, see screen_record.log."); }
+            if size > 1000 { self.note("Screen video saved in Videos, Borg."); if self.seen { _ := apart(f"explorer.exe /select,\"{slashes_back(&v)}\"", ""); } } else { self.note("Screen recording failed, see screen_record.log."); }
         }
     }
     fn found_again(&mut self) {

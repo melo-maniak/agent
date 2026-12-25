@@ -86,7 +86,12 @@ fn main() -> u64 {
         else if off > 0 || running(app) { tell(line, app, b"down"); }
         else {
             home := fs::join(&borg_paths::home(), b"Borg").bytes;
-            _ := host::spawn([fs::join(&home, b".venv/Scripts/pythonw.exe").bytes, fs::join(&home, b"borg_ui.py").bytes], process::environment_entries(), 1, 2);
+            // The app in Grail, unless config.json says grail_core false (the old Python one).
+            exe := fs::join(&home, b"app/bin/borg-lists.exe").bytes;
+            set := fs::read(&fs::join(&home, b"config.json").bytes) ?? []u8();
+            old := set.find(b"\"grail_core\": true").is_none() || !fs::exists(&exe);
+            if old { _ := host::spawn([fs::join(&home, b".venv/Scripts/pythonw.exe").bytes, fs::join(&home, b"borg_ui.py").bytes], process::environment_entries(), 1, 2); }
+            else { _ := host::spawn([exe, b"core".to_vec()], process::environment_entries(), 1, 2); }
             starting = 1;
             unsafe { _ := SetTimer(0, 0, 200, 0); }
         }
