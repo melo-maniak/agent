@@ -2062,7 +2062,7 @@ impl Link {
     }
 }
 
-struct Job { what: string, kid: Kid, id: string = "".to_string(), a: string = "".to_string(), b: string = "".to_string(), text: string = "".to_string(), t0: u64 = 0 }
+struct Job { what: string, kid: Kid, id: string = "".to_string(), end: string = "".to_string(), why: string = "".to_string(), a: string = "".to_string(), b: string = "".to_string(), text: string = "".to_string(), t0: u64 = 0 }
 
 // Sentences out of an answer that is still being written: the first piece after a comma or five words, then sentence by sentence.
 struct Stream { buf: string = "".to_string(), inside: bool = false, pend: string = "".to_string(), first: bool = true }
@@ -2752,8 +2752,9 @@ impl Core {
     fn work(&mut self) {
         mut k: u64 = 0;
         while k < self.jobs.len() {
-            mut end := "".to_string();
-            mut why := "".to_string();
+            // Kept with the job: the last word can come one look before the program is gone (12-25: a good answer counted as failed).
+            mut end := self.jobs[k].end.to_string();
+            mut why := self.jobs[k].why.to_string();
             mut say := []string();
             lines := self.jobs[k].kid.lines();
             talk := self.jobs[k].what == "turn" && self.jobs[k].a == f"{self.turn}";
@@ -2778,6 +2779,8 @@ impl Core {
                 else if kind == "end" || kind == "silent" || kind == "failed" { end = kind; why = text(&e, "why"); }
             }
             for s in &say { self.speak(s); }
+            self.jobs[k].end = end.to_string();
+            self.jobs[k].why = why.to_string();
             if self.jobs[k].kid.gone { j := self.jobs.remove(k); self.job_done(j, if end.len() > 0 { end } else { "stopped".to_string() }, why); continue; }
             k += 1;
         }
