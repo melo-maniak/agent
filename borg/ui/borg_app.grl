@@ -584,6 +584,9 @@ fn ask(sid: &str, id: &str, what: &str) {
 //       "held": key down, "timeout": opened by itself after a question}
 // Out: {"do": ["quiet", "listen"], "why": "..."}. quiet = stop talking, listen, ready, show = the window in a moment, hide, close,
 //      finish = he is done, write it down.
+// And about what Borg shows (every fact comes along, so a restart in between forgets nothing):
+//      set (state, want, busy, bg) -> took; voice (state, said, busy) -> to; after (state, want, busy, talking) -> listen
+//      work (state, active, rec, bg, prev) -> to, bg, prev, note; stuck (...) -> stuck; face (state, busy, decoding, bg, fills) -> talk, edge
 const HOLD: f64 = 0.6;      // longer than this = he holds the key while he talks
 
 struct Mind {
@@ -665,6 +668,52 @@ impl Mind {
     }
 }
 
+// The answers about what Borg shows; "" = not a question of this kind.
+fn shows(kind: &str, e: &json::Value) -> string {
+    state := text(e, "state");
+    busy := yes(e, "busy");
+    bg := yes(e, "bg");
+    if kind == "set" {
+        // Closed stays closed, unless he opens it or Borg is at work.
+        want := text(e, "want");
+        no := state == "closed" && want != "listening" && want != "ready" && want != "closed" && !busy && !bg;
+        return f"{{\"took\": {!no}}}";
+    }
+    if kind == "voice" {
+        said := text(e, "said");
+        to := if said == "speaking" && (state == "thinking" || state == "speaking" || state == "ready") { "speaking" }
+            else if said == "spoken" && state == "speaking" { if busy { "thinking" } else { "ready" } } else { "" };
+        return f"{{\"to\": \"{to}\"}}";
+    }
+    if kind == "after" { return f"{{\"listen\": {yes(e, "want") && state == "ready" && !busy && !yes(e, "talking")}}}"; }
+    if kind == "work" {
+        // Work he sees: typed in the window, a job in the background. Never cut him off while he talks.
+        talks := state == "listening" || yes(e, "rec");
+        prev := text(e, "prev");
+        if yes(e, "active") {
+            to := if !talks && state != "thinking" { "thinking" } else { "" };
+            return f"{{\"to\": \"{to}\", \"bg\": true, \"prev\": \"{if bg { prev } else { state }}\", \"note\": \"{if bg { "" } else { "begin" }}\"}}";
+        }
+        if !bg { return f"{{\"to\": \"\", \"bg\": false, \"prev\": \"{prev}\", \"note\": \"\"}}"; }
+        back := if prev == "closed" { "closed" } else { "ready" };
+        return f"{{\"to\": \"{if talks { "" } else { back }}\", \"bg\": false, \"prev\": \"{prev}\", \"note\": \"{if talks { "kept" } else { "end" }}\"}}";
+    }
+    if kind == "stuck" {
+        // It shows "thinking" and nothing real runs any more.
+        limit := number(e, "limit", 30.0);
+        mut free := state == "thinking" && !busy;
+        for k in ["jobs", "acts", "talking", "rec", "decoding", "switching", "restarting", "chat"] { if yes(e, k) { free = false; } }
+        return f"{{\"stuck\": {free && number(e, "quiet", 0.0) > limit && number(e, "ended", 0.0) > limit}}}";
+    }
+    if kind == "face" {
+        // A typed chat needs no word from here: the engine tells the window itself.
+        talk := if state == "listening" || state == "speaking" || (state == "thinking" && (busy || yes(e, "decoding") || !bg)) { state.to_string() } else { "".to_string() };
+        edge := if yes(e, "fills") { "closed".to_string() } else { state.to_string() };
+        return f"{{\"talk\": \"{talk}\", \"edge\": \"{edge}\"}}";
+    }
+    "".to_string()
+}
+
 fn mind(settings: &[u8]) {
     from := unsafe { GetStdHandle(0xFFFFFFF6) };
     mut m := Mind { .. };
@@ -680,6 +729,8 @@ fn mind(settings: &[u8]) {
             Some(e) := parsed(&heard) else { heard = []; out("{\"do\": []}"); continue; };
             heard = [];
             kind := text(&e, "e");
+            seen := shows(&kind, &e);
+            if seen.len() > 0 { out(&seen); continue; }
             // He may have changed a setting since the last press.
             if kind != "level" || number(&e, "t0", 0.0) != m.mic { if Some(new) := parsed(&(fs::read(settings) ?? []u8())) { c = new; } }
             mut why := "".to_string();
