@@ -4,6 +4,7 @@ use env;
 use fs;
 use host;
 use json;
+use mem;
 use process;
 
 // The sphere app's logic, moved here piece by piece from borg_ui.py (his order, 12-25). No window. Started by the Python app
@@ -20,6 +21,8 @@ use process;
 // `chat <id or -> <folder> <model> <effort>` goes on with a chat, or opens a new one when it is gone (was BorgD.start and _new).
 // Speech: `ears` is the microphone (was Recorder), `hear <recording>` makes words of it with the Cohere model in llama-server.exe
 // (was STT._cohere); `hear` alone only starts the model.
+// Tools: `notes <folder> <seconds>` writes down a call (was meeting.py), `record <ffmpeg> <video> <log> <pictures a second>` the
+// screen. Both outlive a restart of the app and end when a file says so: <folder>/stop, <video>.stop.
 // Written to context/accounts.json: {"acct": line for the window, "switched": name or "", "raw": answer of `borg accounts`}.
 extern "C" lib "kernel32" fn OpenProcess(rights: u32, inherit: i32, id: u32) -> u64;
 extern "C" lib "kernel32" fn WaitForSingleObject(h: u64, ms: u32) -> u32;
@@ -29,6 +32,13 @@ extern "C" lib "kernel32" fn ReadFile(h: u64, data: CMutPtr, n: u32, done: CMutP
 extern "C" lib "kernel32" fn PeekNamedPipe(h: u64, data: u64, n: u32, got: u64, waiting: CMutPtr, left: u64) -> i32;
 extern "C" lib "kernel32" fn VirtualAlloc(at: u64, n: u64, kind: u32, protect: u32) -> u64;
 extern "C" lib "kernel32" fn CreateProcessA(name: u64, line: CMutPtr, a: u64, b: u64, inherit: i32, flags: u32, env: u64, dir: u64, start: CPtr, out: CMutPtr) -> i32;
+extern "C" lib "kernel32" fn EncodeSystemPointer(p: u64) -> u64;
+extern "C" lib "kernel32" fn DecodeSystemPointer(p: u64) -> CMutPtr;
+extern "C" lib "kernel32" fn CreatePipe(read: CMutPtr, write: CMutPtr, safety: CPtr, n: u32) -> i32;
+extern "C" lib "kernel32" fn SetHandleInformation(h: u64, mask: u32, flags: u32) -> i32;
+extern "C" lib "kernel32" fn TerminateProcess(p: u64, code: u32) -> i32;
+extern "C" lib "ole32" fn CoInitializeEx(a: u64, how: u32) -> i32;
+extern "C" lib "ole32" fn CoCreateInstance(class: CPtr, outer: u64, where: u32, id: CPtr, out: CMutPtr) -> i32;
 extern "C" lib "winmm" fn waveInGetNumDevs() -> u32;
 extern "C" lib "winmm" fn waveInGetDevCapsW(id: u64, caps: CMutPtr, n: u32) -> u32;
 extern "C" lib "winmm" fn waveInOpen(out: CMutPtr, id: u32, format: CPtr, call: u64, me: u64, flags: u32) -> u32;
@@ -1598,8 +1608,14 @@ fn sample(b: &[u8], i: u64) -> f64 { v := b[i * 2].i64() | (b[i * 2 + 1].i64() <
 fn hear(path: &[u8]) {
     raw := fs::read(path) ?? []u8();
     Some(d) := raw.find(b"data") else { out("{\"k\": \"failed\", \"why\": \"no recording\"}"); return; };
-    if !model_up() { out("{\"k\": \"failed\", \"why\": \"the speech model does not start\"}"); return; }
-    mut left := &raw[(d + 8).min(raw.len())..];
+    (words, why) := understood(&raw[(d + 8).min(raw.len())..]);
+    if why.len() > 0 { out(&f"{{\"k\": \"failed\", \"why\": \"{why}\"}}"); } else { out(&f"{{\"k\": \"words\", \"v\": \"{escaped(&words)}\"}}"); }
+}
+
+// The words, or why there are none.
+fn understood(samples: &[u8]) -> (string, string) {
+    if !model_up() { return ("".to_string(), "the speech model does not start".to_string()); }
+    mut left := samples;
     mut words := "".to_string();
     while left.len() > 1 {
         mut n := left.len() / 2;
@@ -1613,13 +1629,181 @@ fn hear(path: &[u8]) {
         for c in wav(&left[..n * 2]) { body.push(c); }
         for c in b"\r\n--borgborg--\r\n" { body.push(c); }
         (code, answer) := web("POST", "/v1/audio/transcriptions", "multipart/form-data; boundary=borgborg", &body, 60);
-        if code != 200 { out(&f"{{\"k\": \"failed\", \"why\": \"the speech model says {code}\"}}"); return; }
-        Some(doc) := parsed(&answer) else { out("{\"k\": \"failed\", \"why\": \"no words back\"}"); return; };
+        if code != 200 { return ("".to_string(), f"the speech model says {code}"); }
+        Some(doc) := parsed(&answer) else { return ("".to_string(), "no words back".to_string()); };
         one := trimmed(&text(&doc, "text"));
         if one.len() > 0 { if words.len() > 0 { words.append(" "); } words.append(&one); }
         left = &left[n * 2..];
     }
-    out(&f"{{\"k\": \"words\", \"v\": \"{escaped(&words)}\"}}");
+    (words, "".to_string())
+}
+
+// ---- call notes: the sound of the PC (the others) and the microphone (him), each on its own ----
+fn u64_in(b: &[u8]) -> u64 { mut v: u64 = 0; for i in 8 { v = v | (b[i].u64() << (8 * i)); } v }
+fn at64(at: u64) -> u64 { unsafe { from_exposed<u64>(at).read() } }
+// Function n of a Windows object.
+fn part_of(object: u64, n: u64) -> CMutPtr { unsafe { DecodeSystemPointer(EncodeSystemPointer(at64(at64(object) + n * 8))) } }
+fn guid(t: &str) -> []u8 {
+    mut n := []u64();
+    for c in t.bytes() { if c == 45 { continue; } n.push(if c >= 97 { c - 87 } else if c >= 65 { c - 55 } else { c - 48 }.u64()); }
+    mut out := []u8();
+    for i in [3u64, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15] { out.push((n[i * 2] * 16 + n[i * 2 + 1]).u8()); }
+    out
+}
+
+struct Tap { name: string = "".to_string(), what: i32, client: u64 = 0, take: u64 = 0, heard: []u8 = [] }
+
+// what: 0 = what the speakers play, 1 = the standard microphone. Windows delivers 16 kHz, one channel.
+fn tap(what: i32) -> (Tap?, string) {
+    mut o := []u8[0; 8];
+    list := guid("BCDE0395-E52F-467C-8E3D-C4579291692E");
+    list_way := guid("A95664D2-9614-4F35-A746-DE8DB63617E6");
+    client_way := guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2");
+    take_way := guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317");
+    if unsafe { CoCreateInstance(list.cptr(), 0, 1, list_way.cptr(), o.cptr_mut()) } != 0 { return (None, "no list of devices".to_string()); }
+    all := u64_in(&o);
+    if unsafe { part_of(all, 4).as_cfn<extern "C" fn(u64, i32, i32, CMutPtr) -> i32>()(all, what, 0, o.cptr_mut()) } != 0 { return (None, "no such device".to_string()); }
+    device := u64_in(&o);
+    if unsafe { part_of(device, 3).as_cfn<extern "C" fn(u64, CPtr, u32, u64, CMutPtr) -> i32>()(device, client_way.cptr(), 1, 0, o.cptr_mut()) } != 0 { return (None, "the device refuses".to_string()); }
+    client := u64_in(&o);
+    mut format := []u8();
+    low_bytes(&mut format, 0x10001, 4);      // plain samples, one channel
+    low_bytes(&mut format, 16000, 4);
+    low_bytes(&mut format, 32000, 4);
+    low_bytes(&mut format, 0x100002, 4);     // 2 bytes, 16 bits
+    low_bytes(&mut format, 0, 2);
+    flags: u32 = if what == 0 { 0x88020000 } else { 0x88000000 };      // converted by Windows; 2 = listen along
+    bad := unsafe { part_of(client, 3).as_cfn<extern "C" fn(u64, i32, u32, i64, i64, CPtr, u64) -> i32>()(client, 0, flags, 200000000, 0, format.cptr(), 0) };
+    if bad != 0 { return (None, f"Windows says {bad}"); }
+    if unsafe { part_of(client, 14).as_cfn<extern "C" fn(u64, CPtr, CMutPtr) -> i32>()(client, take_way.cptr(), o.cptr_mut()) } != 0 { return (None, "no way to listen".to_string()); }
+    take := u64_in(&o);
+    if unsafe { part_of(client, 10).as_cfn<extern "C" fn(u64) -> i32>()(client) } != 0 { return (None, "it does not start".to_string()); }
+    (Some(Tap { what, client, take, .. }), "".to_string())
+}
+
+impl Tap {
+    // What came in since the last time. false = the device is gone.
+    fn drain(&mut self) -> bool {
+        while true {
+            mut data := []u8[0; 8];
+            mut n := []u8[0; 4];
+            mut flags := []u8[0; 4];
+            r := unsafe { part_of(self.take, 3).as_cfn<extern "C" fn(u64, CMutPtr, CMutPtr, CMutPtr, u64, u64) -> i32>()(self.take, data.cptr_mut(), n.cptr_mut(), flags.cptr_mut(), 0, 0) };
+            if r < 0 { return false; }
+            count := u32_of(&n);
+            if count == 0 { return true; }
+            at := u64_in(&data);
+            for i in count.u64() * 2 { self.heard.push(if (flags[0] & 2) != 0 { 0u8 } else { unsafe { from_exposed<u8>(at + i).read() } }); }
+            unsafe { _ := part_of(self.take, 4).as_cfn<extern "C" fn(u64, u32) -> i32>()(self.take, count); }
+        }
+        true
+    }
+    fn stop(&self) { unsafe { _ := part_of(self.client, 11).as_cfn<extern "C" fn(u64) -> i32>()(self.client); } }
+}
+
+// Is there a voice in it? At least 0.3 s that is clearly louder than the quiet of the room; the model makes words up out of nothing.
+fn speech_in(s: &[u8]) -> bool {
+    mut loud := []f64();
+    for k in s.len() / 640 { mut sum := 0.0; for i in 320 { v := sample(s, k * 320 + i) / 32768.0; sum += v * v; } loud.push((sum / 320.0).sqrt()); }
+    if loud.len() < 15 { return false; }
+    mut sorted := loud.to_vec();
+    sorted.sort_by(|a: &f64, b: &f64| -> bool { a.* < b.* });
+    line := (sorted[sorted.len() / 5] * 3.0).max(0.0006).min(0.02);
+    mut n: u64 = 0;
+    for v in &loud { if v.* > line { n += 1; } }
+    n >= 15
+}
+
+// How much two texts share, 0 to 1: words in the same order.
+fn alike(a: &str, b: &str) -> f64 {
+    x := split_words(&small(a));
+    y := split_words(&small(b));
+    if x.len() + y.len() == 0 { return 0.0; }
+    mut row := []u64[0; y.len() + 1];
+    for i in x.len() {
+        mut corner: u64 = 0;
+        for j in y.len() { was := row[j + 1]; row[j + 1] = if x[i].bytes() == y[j].bytes() { corner + 1 } else { row[j + 1].max(row[j]) }; corner = was; }
+    }
+    2.0 * row[y.len()].f64() / (x.len() + y.len()).f64()
+}
+
+fn notes(dir: &str, seconds: u64) {
+    fs::create_dir_all(dir.bytes()).ignore();
+    path := |name: &str| -> []u8 { fs::join(dir.bytes(), name.bytes()).bytes };
+    log := |what: &str| { _ := add(&path("meeting.log"), &f"{stamp()} {what}\n"); };
+    unsafe { _ := CoInitializeEx(0, 0); }
+    mut taps := []Tap();
+    for (name, what) in [("Others", 0i32), ("Me", 1)] {
+        (t, why) := tap(what);
+        if Some(one) := t { mut new := one; new.name = name.to_string(); taps.push(new); log(&f"listening: {name}"); } else { log(&f"not listening: {name}, {why}"); }
+    }
+    _ := add(&path("transcript.md"), &f"# Call notes {stamp()}\n\n");
+    if !model_up() { log("the speech model does not start"); }
+    t0 := host::now_ms();
+    mut last := t0;
+    while taps.len() > 0 {
+        for i in taps.len() {
+            if taps[i].drain() { continue; }
+            // another headset or speaker: on with the one that is there now
+            (t, _) := tap(taps[i].what);
+            if Some(one) := t { mut new := one; new.heard = mem::replace(&mut taps[i].heard, []u8()); new.name = taps[i].name.to_string(); taps[i] = new; log(&f"another device: {taps[i].name}"); } else { host::sleep_ms(500); }
+        }
+        end := fs::exists(&path("stop"));
+        now := host::now_ms();
+        if end || now - last >= seconds * 1000 {
+            at := (last - t0) / 1000;
+            last = now;
+            mut others := "".to_string();
+            for i in taps.len() {
+                sound := mem::replace(&mut taps[i].heard, []u8());
+                if !speech_in(&sound) { continue; }
+                (said, why) := understood(&sound);
+                if why.len() > 0 { log(&why); }
+                if said.len() == 0 { continue; }
+                if taps[i].what == 0 { others = said.to_string(); } else if others.len() > 0 && alike(&said, &others) > 0.45 { continue; }      // the microphone heard the speakers
+                two := |v: u64| -> string { if v < 10 { f"0{v}" } else { f"{v}" } };
+                _ := add(&path("transcript.md"), &f"[{two(at / 60)}:{two(at % 60)}] {taps[i].name}: {said}\n");
+            }
+            log("written");
+        }
+        if end { break; }
+        host::sleep_ms(100);
+    }
+    for t in &taps { t.stop(); }
+    fs::write(&path("done"), b"done").ignore();
+}
+
+// ---- the screen as a video, without sound. ffmpeg does it, "q" ends it cleanly ----
+fn record(exe: &str, video: &str, log: &str, pictures: &str) -> u64 {
+    mut safe := []u8[0; 24];
+    safe[0] = 24;
+    safe[16] = 1;
+    mut a := []u8[0; 8];
+    mut b := []u8[0; 8];
+    unsafe { _ := CreatePipe(a.cptr_mut(), b.cptr_mut(), safe.cptr(), 0); _ := SetHandleInformation(u64_in(&b), 1, 0); }
+    told := unsafe { CreateFileA(f"{log}\0".cstr(), 0x40000000, 3, 0, 2, 128, 0) };
+    unsafe { _ := SetHandleInformation(told, 1, 1); }
+    mut start := []u8[0; 104];
+    start[0] = 104;
+    start[61] = 1;
+    for i in 8 { start[80 + i] = a[i]; start[88 + i] = ((told >> (8 * i)) & 255).u8(); start[96 + i] = ((told >> (8 * i)) & 255).u8(); }
+    mut line := f"\"{exe}\" -y -f gdigrab -framerate {pictures} -draw_mouse 1 -i desktop -vf \"pad=ceil(iw/2)*2:ceil(ih/2)*2\" -c:v libx264 -preset ultrafast -crf 26 -pix_fmt yuv420p \"{video}\"\0".bytes().to_vec();
+    mut done := []u8[0; 24];
+    if unsafe { CreateProcessA(0, line.cptr_mut(), 0, 0, 1, 0x08004000, 0, 0, start.cptr(), done.cptr_mut()) } == 0 { return 1; }
+    unsafe { _ := CloseHandle(u64_in(&a)); _ := CloseHandle(told); }
+    p := u64_in(&done);
+    stop := f"{video}.stop";
+    while unsafe { WaitForSingleObject(p, 200) } != 0 {
+        if !fs::exists(stop.bytes()) { continue; }
+        mut n := []u8[0; 4];
+        unsafe {
+            _ := WriteFile(u64_in(&b), b"q".cptr(), 1, n.cptr_mut(), 0);
+            if WaitForSingleObject(p, 20000) != 0 { _ := TerminateProcess(p, 1); }
+        }
+        break;
+    }
+    fs::remove_file(stop.bytes()).ignore();
+    0
 }
 
 fn at32(at: u64) -> u32 { unsafe { from_exposed<u32>(at).read() } }
@@ -1713,6 +1897,8 @@ fn fine(v: f64) -> string { mut d := f"{(v * 1000000.0).round().i64()}"; while d
 fn main() -> u64 {
     args := env::args();
     if args.len() == 2 && args[1] == "ears" { ears(); return 0; }
+    if args.len() == 4 && args[1] == "notes" { mut s: u64 = 0; for c in args[3].bytes() { if c >= 48 && c <= 57 { s = s * 10 + (c - 48).u64(); } } notes(&args[2], s.max(2)); return 0; }
+    if args.len() == 6 && args[1] == "record" { return record(&args[2], &args[3], &args[4], &args[5]); }
     if args.len() == 3 && args[1] == "hear" { hear(args[2].bytes()); return 0; }
     if args.len() == 2 && args[1] == "hear" { out(if model_up() { "{\"k\": \"up\"}" } else { "{\"k\": \"failed\", \"why\": \"the speech model does not start\"}" }); return 0; }
     if args.len() >= 2 && args[1] == "mind" { mind(&(if args.len() == 3 { args[2].bytes().to_vec() } else { file("config.json") })); return 0; }
