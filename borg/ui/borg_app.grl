@@ -601,7 +601,9 @@ fn watch(root: &str) {
 
 fn chat(old: &str, dir: &str, model: &str, effort: &str) {
     if old != "-" {
-        Some(doc) := call("sessions.list", "{\"include_subagents\": false}", 30000) else { out("{\"k\": \"failed\", \"why\": \"the engine does not answer\"}"); return; };
+        mut got: json::Value? = None;
+        for _ in 20 { got = call("sessions.list", "{\"include_subagents\": false}", 30000); if got.is_some() { break; } host::sleep_ms(100); }      // while it works it drops a call now and then; giving up here lost him his chat (12-25 18:03)
+        Some(doc) := got else { out("{\"k\": \"failed\", \"why\": \"the engine does not answer\"}"); return; };
         if Some(r) := doc.get("result") { if Some(all) := r.as_array() { for s in all { if text(s, "session_id") == old { out(&f"{{\"k\": \"chat\", \"sid\": \"{old}\", \"new\": false}}"); return; } } } }
     }
     for _ in 3 {      // 1 of 4 starts lost a call (12-22)
