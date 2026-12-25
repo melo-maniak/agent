@@ -1,0 +1,432 @@
+module borg_voice;
+use env;
+use fs;
+use host;
+use json;
+
+// Borg's English voice without Python (was tts_worker.py with kokoro-onnx, phonemizer and librosa): words -> sounds with
+// espeak-ng -> numbers -> the Kokoro model in onnxruntime -> audio, 24000 samples a second. Bit for bit the same as before.
+// borg-voice <folder with onnxruntime, espeak-ng and espeak-ng-data> <folder with the model and voices> <threads>
+// In:  {"id": 1, "text": "...", "voice": "bm_lewis", "speed": 1.0}; "sounds": true = only tell the sounds (test).
+// Out: {"ready": true}, then for each job {"id", "sr", "n", "ms"} and n times 4 bytes, or {"id", "err"}. Ends with the app.
+extern "C" lib "kernel32" fn LoadLibraryA(name: CStr) -> u64;
+extern "C" lib "kernel32" fn GetProcAddress(lib_: u64, name: CStr) -> u64;
+extern "C" lib "kernel32" fn VirtualAlloc(at: u64, n: u64, kind: u32, protect: u32) -> u64;
+extern "C" lib "kernel32" fn VirtualFree(at: u64, n: u64, kind: u32) -> i32;
+extern "C" lib "kernel32" fn EncodeSystemPointer(p: u64) -> u64;
+extern "C" lib "kernel32" fn DecodeSystemPointer(p: u64) -> CMutPtr;
+extern "C" lib "kernel32" fn GetStdHandle(which: u32) -> u64;
+extern "C" lib "kernel32" fn ReadFile(h: u64, data: CMutPtr, n: u32, done: CMutPtr, over: u64) -> i32;
+extern "C" lib "kernel32" as "WriteFile" fn write_at(h: u64, data: u64, n: u32, done: CMutPtr, over: u64) -> i32;
+extern "C" lib "kernel32" fn GetCurrentProcess() -> u64;
+extern "C" lib "kernel32" fn SetPriorityClass(p: u64, class: u32) -> i32;
+
+const MARKS: &static str = ";:!?¡¿—…\"«»“”(){}[]";
+const INLINE: &static str = "\"«»“”‘’„‹›()[]{}";
+const SOUNDS: &static str = ";:,.!?—…\"()“” ̃ʣʥʦʨᵝꭧAIOQSTWYᵊabcdefhijklmnopqrstuvwxyzɑɐɒæβɔɕçɖðʤəɚɛɜɟɡɥɨɪʝɯɰŋɳɲɴøɸθœɹɾɻʁɽʂʃʈʧʊʋʌɣɤχʎʒʔˈˌːʰʲ↓→↗↘ᵻ";
+const NUMBERS: [114]i64 = [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 31, 33, 35, 36, 39, 41, 42, 43, 44, 45, 46, 47, 48, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 75, 76, 77, 78, 80, 81, 82, 83, 85, 86, 87, 90, 92, 99, 101, 102, 103, 110, 111, 112, 113, 114, 115, 116, 118, 119, 120, 123, 125, 126, 128, 129, 130, 131, 132, 133, 135, 136, 138, 139, 140, 142, 143, 147, 148, 156, 157, 158, 162, 164, 169, 171, 172, 173, 177];
+const MOST: u64 = 510;
+
+fn code(at: u64) -> CMutPtr { unsafe { DecodeSystemPointer(EncodeSystemPointer(at)) } }
+fn peek(at: u64) -> u64 { unsafe { from_exposed<u64>(at).read() } }
+fn poke(at: u64, v: u64) { unsafe { from_exposed<u64>(at).write(v); } }
+fn byte(at: u64) -> u8 { unsafe { from_exposed<u8>(at).read() } }
+fn room(n: u64) -> u64 { unsafe { VirtualAlloc(0, n.max(16), 0x3000, 4) } }
+fn give(at: u64) { unsafe { _ := VirtualFree(at, 0, 0x8000); } }
+fn put(b: &[u8]) -> u64 { at := room(b.len() + 8); mut i: u64 = 0; for c in b { unsafe { from_exposed<u8>(at + i).write(c); } i += 1; } at }
+fn f32_at(at: u64) -> f64 { unsafe { from_exposed<f32>(at).read().f64() } }
+
+fn signs(t: &str) -> []u32 {
+    b := t.bytes();
+    mut out := []u32();
+    mut i: u64 = 0;
+    while i < b.len() {
+        c := b[i].u32();
+        n: u64 = if c < 0x80 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 };
+        if i + n > b.len() { break; }
+        mut v := if n == 1 { c } else if n == 2 { c & 0x1F } else if n == 3 { c & 0x0F } else { c & 0x07 };
+        for k in 1..n { v = (v << 6) | (b[i + k].u32() & 0x3F); }
+        out.push(v);
+        i += n;
+    }
+    out
+}
+fn text_of(s: &[u32]) -> string {
+    mut out := []u8();
+    for v in s {
+        c := v.*;
+        if c < 0x80 { out.push(c.u8()); }
+        else if c < 0x800 { out.push((0xC0 | (c >> 6)).u8()); out.push((0x80 | (c & 63)).u8()); }
+        else if c < 0x10000 { out.push((0xE0 | (c >> 12)).u8()); out.push((0x80 | ((c >> 6) & 63)).u8()); out.push((0x80 | (c & 63)).u8()); }
+        else { out.push((0xF0 | (c >> 18)).u8()); out.push((0x80 | ((c >> 12) & 63)).u8()); out.push((0x80 | ((c >> 6) & 63)).u8()); out.push((0x80 | (c & 63)).u8()); }
+    }
+    out.to_text_lossy()
+}
+fn blank(c: u32) -> bool { (c >= 9 && c <= 13) || (c >= 28 && c <= 32) || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 }
+fn digit(c: u32) -> bool { c >= 48 && c <= 57 }
+fn within(c: u32, all: &[u32]) -> bool { for x in all { if x.* == c { return true; } } false }
+fn stripped(s: &[u32]) -> []u32 { mut a: u64 = 0; mut b := s.len(); while a < b && blank(s[a]) { a += 1; } while b > a && blank(s[b - 1]) { b -= 1; } s[a..b].to_vec() }
+fn add(to: &mut []u32, more: &[u32]) { for c in more { to.push(c.*); } }
+
+struct Voice { say: u64, api: u64, session: u64, memory: u64, voices: []u8, marks: []u32, inline: []u32, sounds: []u32 }
+struct Part { mark: bool, s: []u32 }
+
+fn api_text(v: u64) -> string { mut b := []u8(); mut at := v; while byte(at) != 0 { b.push(byte(at)); at += 1; } b.to_text_lossy() }
+
+impl Voice {
+    fn f(&self, i: u64) -> CMutPtr { code(peek(self.api + i * 8)) }
+    // An answer of the engine: 0 = fine.
+    fn bad(&self, status: u64) -> string {
+        if status == 0 { return "".to_string(); }
+        why := api_text(unsafe { self.f(2).as_cfn<extern "C" fn(u64) -> u64>()(status) });
+        unsafe { _ := self.f(93).as_cfn<extern "C" fn(u64) -> u64>()(status); }
+        why
+    }
+
+    // The sounds of a piece without punctuation, words with a space behind each.
+    fn piece(&self, s: &[u32]) -> []u32 {
+        words := put(text_of(s).bytes());
+        spot := room(16);
+        poke(spot, words);
+        mut raw := []u32();
+        while peek(spot) != 0 {
+            got := unsafe { code(self.say).as_cfn<extern "C" fn(u64, i32, i32) -> u64>()(spot, 1, 24322) };
+            if got == 0 || byte(got) == 0 { continue; }
+            if raw.len() > 0 { raw.push(32); }
+            add(&mut raw, &signs(&api_text(got)));
+        }
+        give(words); give(spot);
+        line := stripped(&raw);
+        if line.len() == 0 { return []; }
+        mut one := []u32();
+        for c in &line { one.push(if c.* == 10 { 32 } else { c.* }); }
+        mut out := []u32();
+        mut word := []u32();
+        mut i: u64 = 0;
+        while i <= one.len() {
+            if i == one.len() || one[i] == 32 {
+                add(&mut out, &stripped(&word)); out.push(32);
+                word = [];
+                if i + 1 < one.len() && one[i + 1] == 32 { i += 1; }      // two spaces count as one
+            } else if one[i] != 95 { word.push(one[i]); }
+            i += 1;
+        }
+        out
+    }
+
+    fn is_mark(&self, s: &[u32], i: u64) -> bool {
+        c := s[i];
+        if c == 44 || c == 46 { return i == 0 || !digit(s[i - 1]) || i + 1 >= s.len() || !digit(s[i + 1]); }      // 1,5 stays a number
+        within(c, &self.marks)
+    }
+
+    // One line: cut at the punctuation, every piece made into sounds, the punctuation put back.
+    fn line(&self, s: &[u32]) -> []u32 {
+        mut parts := []Part();
+        mut from: u64 = 0;
+        mut i: u64 = 0;
+        while i < s.len() {
+            mut end := i;
+            while true {
+                mut k := end;
+                while k < s.len() && blank(s[k]) { k += 1; }
+                if k >= s.len() || !self.is_mark(s, k) { break; }
+                while k < s.len() && self.is_mark(s, k) { k += 1; }
+                while k < s.len() && blank(s[k]) { k += 1; }
+                end = k;
+            }
+            if end == i { i += 1; continue; }
+            if i > from { parts.push(Part { mark: false, s: s[from..i].to_vec() }); }
+            parts.push(Part { mark: true, s: s[i..end].to_vec() });
+            from = end;
+            i = end;
+        }
+        if from < s.len() { parts.push(Part { mark: false, s: s[from..].to_vec() }); }
+        mut said := [][]u32();
+        for p in &parts { said.push(if p.mark { p.s.to_vec() } else { self.piece(&p.s) }); }
+        // Words around quotes and brackets are said together, as without them.
+        mut a: u64 = 0;
+        while a < parts.len() {
+            if parts[a].mark { a += 1; continue; }
+            mut b := a;
+            while b + 2 < parts.len() && self.quiet(&parts[b + 1].s) && !parts[b + 2].mark { b += 2; }
+            if b > a {
+                mut whole := []u32();
+                mut k := a;
+                while k <= b { if k > a { whole.push(32); } add(&mut whole, &parts[k].s); k += 2; }
+                self.together(&self.piece(&whole), a, b, &mut said);
+            }
+            a = b + 1;
+        }
+        mut out := []u32();
+        mut last := false;
+        mut spaced := false;
+        for k in parts.len() {
+            if parts[k].mark {
+                if out.len() > 0 && out[out.len() - 1] == 32 { _ := out.pop(); }
+                add(&mut out, &said[k]);
+                last = true;
+                spaced = said[k][said[k].len() - 1] == 32;
+            } else if said[k].len() > 0 { add(&mut out, &said[k]); last = false; }
+        }
+        if last && !spaced { out.push(32); }
+        out
+    }
+    fn quiet(&self, s: &[u32]) -> bool { mut any := false; for c in s { if blank(c.*) { continue; } any = true; if !within(c.*, &self.inline) { return false; } } any }
+
+    // Lays the words said as a whole back over the pieces, when their numbers are the same.
+    fn together(&self, whole: &[u32], a: u64, b: u64, said: &mut [][]u32) {
+        words := |s: &[u32]| -> u64 { mut n: u64 = 0; mut inside := false; for c in s { if c.* == 32 { inside = false; } else if !inside { inside = true; n += 1; } } n };
+        mut counts := []u64();
+        mut sum: u64 = 0;
+        mut k := a;
+        while k <= b { n := words(&said[k]); if n == 0 { return; } counts.push(n); sum += n; k += 2; }
+        if words(whole) != sum { return; }
+        mut pieces := [][]u32();
+        mut now := []u32();
+        for c in whole { if c.* == 32 { pieces.push(now); now = []; } else { now.push(c.*); } }
+        pieces.push(now);
+        mut cuts := []u64[0; 1];
+        mut n: u64 = 0;
+        for i in pieces.len() {
+            if pieces[i].len() == 0 { continue; }
+            mut at: u64 = 0;
+            for j in counts.len() - 1 { at += counts[j]; if at == n { cuts.push(i); } }
+            n += 1;
+        }
+        cuts.push(pieces.len());
+        for j in counts.len() {
+            mut one := []u32();
+            for i in cuts[j]..cuts[j + 1] { if i > cuts[j] { one.push(32); } add(&mut one, &pieces[i]); }
+            said[a + j * 2] = one;
+        }
+    }
+
+    fn all(&self, t: &str) -> []u32 {
+        s := stripped(&signs(t));
+        mut out := []u32();
+        mut from: u64 = 0;
+        for i in s.len() + 1 {
+            if i < s.len() && s[i] != 10 { continue; }
+            mut one := s[from..i].to_vec();
+            while one.len() > 0 && one[one.len() - 1] == 13 { _ := one.pop(); }
+            from = i + 1;
+            if stripped(&one).len() > 0 { for c in self.line(&one) { if within(c, &self.sounds) { out.push(c); } } }
+        }
+        mut single := []u32();
+        for c in stripped(&out) { if !blank(c) { single.push(c); } else if single[single.len() - 1] != 32 { single.push(32); } }
+        single
+    }
+
+    fn audio(&self, sounds: &[u32], style: u64, speed: f64, out: &mut []f32) -> string {
+        mut ids := []i64[0; 1];
+        for c in sounds { for k in self.sounds.len() { if self.sounds[k] == c.* { ids.push(NUMBERS[k]); } } }
+        n := ids.len() - 1;
+        if n == 0 { return "nothing to say".to_string(); }
+        ids.push(0);
+        a := room(ids.len() * 8);
+        for i in ids.len() { poke(a + i * 8, ids[i].u64()); }
+        s := room(1024);
+        for i in 1024u64 { unsafe { from_exposed<u8>(s + i).write(self.voices[style + (n.min(MOST) - 1) * 1024 + i]); } }
+        w := room(512);      // shapes, names, values
+        unsafe { from_exposed<f32>(w).write(speed.f32()); }
+        poke(w + 16, 1); poke(w + 24, ids.len()); poke(w + 32, 1); poke(w + 40, 256); poke(w + 48, 1);
+        mut why := "".to_string();
+        for (data, size, shape, dims, kind, at) in [(a, ids.len() * 8, w + 16, 2u64, 7i32, w + 64), (s, 1024, w + 32, 2, 1, w + 72), (w, 4, w + 48, 1, 1, w + 80)] {
+            if why.len() == 0 { why = self.bad(unsafe { self.f(49).as_cfn<extern "C" fn(u64, u64, u64, u64, u64, i32, u64) -> u64>()(self.memory, data, size, shape, dims, kind, at) }); }
+        }
+        names := put(b"tokens\0style\0speed\0audio\0");
+        poke(w + 96, names); poke(w + 104, names + 7); poke(w + 112, names + 13); poke(w + 120, names + 19);
+        if why.len() == 0 { why = self.bad(unsafe { self.f(9).as_cfn<extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64) -> u64>()(self.session, 0, w + 96, w + 64, 3, w + 120, 1, w + 128) }); }
+        if why.len() == 0 { why = self.bad(unsafe { self.f(65).as_cfn<extern "C" fn(u64, u64) -> u64>()(peek(w + 128), w + 136) }); }
+        if why.len() == 0 {
+            why = self.bad(unsafe { self.f(64).as_cfn<extern "C" fn(u64, u64) -> u64>()(peek(w + 136), w + 144) });
+            if why.len() == 0 { why = self.bad(unsafe { self.f(51).as_cfn<extern "C" fn(u64, u64) -> u64>()(peek(w + 128), w + 152) }); }
+            if why.len() == 0 { at := peek(w + 152); for i in peek(w + 144) { out.push(unsafe { from_exposed<f32>(at + i * 4).read() }); } }
+            unsafe { _ := self.f(99).as_cfn<extern "C" fn(u64) -> u64>()(peek(w + 136)); }
+        }
+        for at in [w + 64, w + 72, w + 80, w + 128] { if peek(at) != 0 { unsafe { _ := self.f(96).as_cfn<extern "C" fn(u64) -> u64>()(peek(at)); } } }
+        for at in [a, s, w, names] { give(at); }
+        why
+    }
+
+    // Where a voice begins in voices-v1.0.bin (a zip that is not compressed).
+    fn find(&self, name: &str) -> u64 {
+        b := &self.voices;
+        num := |at: u64, n: u64| -> u64 { mut v: u64 = 0; for i in n { v = v | (b[at + i].u64() << (8 * i)); } v };
+        want := f"{name}.npy";
+        mut at: u64 = 0;
+        while at + 30 < b.len() && num(at, 4) == 0x04034B50 {
+            mut size := num(at + 18, 4);
+            n := num(at + 26, 2);
+            more := num(at + 28, 2);
+            if size == 0xFFFFFFFF { size = num(at + 30 + n + 12, 8); }      // the long form: whole, then packed size
+            data := at + 30 + n + more;
+            if b[at + 30..at + 30 + n] == want.bytes()[..] { return data + 10 + num(data + 8, 2); }
+            at = data + size;
+        }
+        0
+    }
+
+    fn create(&self, t: &str, voice: &str, speed: f64, out: &mut []f32) -> string {
+        if speed < 0.5 || speed > 2.0 { return f"speed {speed} is not between 0.5 and 2"; }
+        style := self.find(voice);
+        if style == 0 { return f"no voice {voice}"; }
+        batches := split(&self.all(t));
+        if batches.len() == 0 { return "nothing to say".to_string(); }
+        for i in batches.len() {
+            mut one := []f32();
+            why := self.audio(&batches[i], style, speed, &mut one);
+            if why.len() > 0 { return why; }
+            (a, b) := loud(&one);
+            for k in a..b { out.push(one[k]); }
+            if i + 1 < batches.len() {
+                end := batches[i][batches[i].len() - 1];
+                pause: u64 = if end == 46 || end == 33 || end == 63 || end == 0x2026 { 6000 } else if end == 44 || end == 59 || end == 58 { 2400 } else { 0 };
+                for _ in pause { out.push(0.0); }
+            }
+        }
+        "".to_string()
+    }
+}
+
+// The part between the silence before and after: pieces of 2048 every 512, quieter than 60 dB under the loudest is silence.
+fn loud(x: &[f32]) -> (u64, u64) {
+    mut p := []f64();
+    mut most := 0.0;
+    for k in 1 + x.len() / 512 {
+        a := (k * 512).saturating_sub(1024);
+        mut sum := 0.0;
+        for i in a..(k * 512 + 1024).min(x.len()) { v := x[i].f64(); sum += v * v; }
+        p.push(sum / 2048.0);
+        most = most.max(sum / 2048.0);
+    }
+    line := most.max(1.0e-10) * 1.0e-6;
+    mut from := u64::MAX;
+    mut to: u64 = 0;
+    for k in p.len() { if p[k].max(1.0e-10) > line { if from == u64::MAX { from = k; } to = k + 1; } }
+    if from == u64::MAX { return (0, 0); }
+    ((from * 512).min(x.len()), (to * 512).min(x.len()))
+}
+
+// The model takes 510 sounds: longer texts are cut at sentences, else commas, else words, into parts of about the same size.
+fn atoms(s: &[u32], level: u64, out: &mut [][]u32) {
+    if s.len() <= MOST { if s.len() > 0 { out.push(s.to_vec()); } return; }
+    for l in level..3 {
+        mut pieces := [][]u32();
+        mut from: u64 = 0;
+        for i in 1..s.len() {
+            if s[i] != 32 { continue; }
+            c := s[i - 1];
+            if l == 2 || (l == 0 && (c == 46 || c == 33 || c == 63 || c == 0x2026)) || (l == 1 && (c == 44 || c == 59 || c == 58)) { pieces.push(s[from..i].to_vec()); from = i + 1; }
+        }
+        if from == 0 { continue; }
+        pieces.push(s[from..].to_vec());
+        for p in &pieces { atoms(&stripped(p), l + 1, out); }
+        return;
+    }
+    mut at: u64 = 0;
+    while at < s.len() { out.push(s[at..(at + MOST).min(s.len())].to_vec()); at += MOST; }
+}
+fn pack(all: &[[]u32], limit: u64) -> [](u64, u64) {
+    mut out := [](u64, u64)();
+    mut from: u64 = 0;
+    mut size: u64 = 0;
+    for i in all.len() {
+        next := if i == from { all[i].len() } else { size + 1 + all[i].len() };
+        if next > limit && i > from { out.push((from, i)); from = i; size = all[i].len(); } else { size = next; }
+    }
+    if all.len() > 0 { out.push((from, all.len())); }
+    out
+}
+fn split(s: &[u32]) -> [][]u32 {
+    mut all := [][]u32();
+    atoms(s, 0, &mut all);
+    mut out := [][]u32();
+    if all.len() == 0 { return out; }
+    fewest := pack(&all, MOST).len();
+    mut low: u64 = 0;
+    for a in &all { low = low.max(a.len()); }
+    mut high := MOST;
+    while low < high { mid := (low + high) / 2; if pack(&all, mid).len() <= fewest { high = mid; } else { low = mid + 1; } }
+    for (a, b) in pack(&all, low) { mut one := []u32(); for i in a..b { if i > a { one.push(32); } add(&mut one, &all[i]); } out.push(one); }
+    out
+}
+
+fn tell(line: &str) { full := f"{line}\n"; at := put(full.bytes()); send(at, full.len()); give(at); }
+fn send(at: u64, n: u64) {
+    mut done := []u8[0; 4];
+    mut i: u64 = 0;
+    while i < n { part := (n - i).min(1048576); if unsafe { write_at(GetStdHandle(0xFFFFFFF5), at + i, part.u32(), done.cptr_mut(), 0) } == 0 { return; } i += part; }
+}
+fn quoted(s: &str) -> string { mut out := []u8(); for c in s.bytes() { if c == 34 || c == 92 { out.push(92); } if c >= 32 { out.push(c); } } out.to_text_lossy() }
+
+fn load(parts: &str, model: &str, threads: i32) -> (Voice?, string) {
+    speak := unsafe { LoadLibraryA(f"{parts}\\espeak-ng\0".cstr()) };
+    engine := unsafe { LoadLibraryA(f"{parts}\\onnxruntime\0".cstr()) };
+    if speak == 0 || engine == 0 { return (None, f"a part is missing in {parts}"); }
+    at := |lib_: u64, name: &str| -> CMutPtr { code(unsafe { GetProcAddress(lib_, name.cstr()) }) };
+    where := put(f"{parts}\\espeak-ng-data".bytes());
+    if unsafe { at(speak, "espeak_Initialize\0").as_cfn<extern "C" fn(i32, i32, u64, i32) -> i32>()(2, 0, where, 0) } <= 0 { return (None, "espeak-ng does not start".to_string()); }
+    if unsafe { at(speak, "espeak_SetVoiceByName\0").as_cfn<extern "C" fn(u64) -> i32>()(put(b"gmw\\en")) } != 0 { return (None, "no British English in espeak-ng".to_string()); }
+    base := unsafe { at(engine, "OrtGetApiBase\0").as_cfn<extern "C" fn() -> u64>()() };
+    api := unsafe { code(peek(base)).as_cfn<extern "C" fn(u32) -> u64>()(16) };
+    if api == 0 { return (None, "another onnxruntime than expected".to_string()); }
+    voices := match fs::read(f"{model}\\voices-v1.0.bin".bytes()) { Ok(b) => b, Err(_) => { return (None, "the voices are missing".to_string()); } };
+    mut v := Voice { say: unsafe { GetProcAddress(speak, "espeak_TextToPhonemes\0".cstr()) }, api, session: 0, memory: 0, voices, marks: signs(MARKS), inline: signs(INLINE), sounds: signs(SOUNDS) };
+    w := room(64);
+    name := put(b"borg");
+    mut path := []u8();
+    for c in f"{model}\\kokoro-v1.0.onnx\0".bytes() { path.push(c); path.push(0); }
+    mut why := v.bad(unsafe { v.f(3).as_cfn<extern "C" fn(i32, u64, u64) -> u64>()(3, name, w) });
+    if why.len() == 0 { why = v.bad(unsafe { v.f(10).as_cfn<extern "C" fn(u64) -> u64>()(w + 8) }); }
+    if why.len() == 0 { why = v.bad(unsafe { v.f(24).as_cfn<extern "C" fn(u64, i32) -> u64>()(peek(w + 8), threads) }); }
+    if why.len() == 0 { why = v.bad(unsafe { v.f(25).as_cfn<extern "C" fn(u64, i32) -> u64>()(peek(w + 8), 1) }); }
+    if why.len() == 0 { why = v.bad(unsafe { v.f(7).as_cfn<extern "C" fn(u64, u64, u64, u64) -> u64>()(peek(w), put(&path), peek(w + 8), w + 16) }); }
+    if why.len() == 0 { why = v.bad(unsafe { v.f(69).as_cfn<extern "C" fn(i32, i32, u64) -> u64>()(0, 0, w + 24) }); }
+    if why.len() > 0 { return (None, why); }
+    v.session = peek(w + 16);
+    v.memory = peek(w + 24);
+    (Some(v), "".to_string())
+}
+
+fn main() -> u64 {
+    args := env::args();
+    if args.len() < 4 { println("borg-voice <parts> <model> <threads>"); return 2; }
+    unsafe { _ := SetPriorityClass(GetCurrentProcess(), 0x4000); }      // the window and the sound go first
+    mut threads: i32 = 0;
+    for c in args[3].bytes() { if c >= 48 && c <= 57 { threads = threads * 10 + (c - 48).i32(); } }
+    (made, why0) := load(&args[1], &args[2], threads);
+    Some(v) := made else { tell(f"{{\"err\": \"{quoted(&why0)}\"}}"); return 1; };
+    mut warm := []f32();
+    _ := v.create("Ready.", "bm_lewis", 1.0, &mut warm);
+    tell("{\"ready\": true}");
+    from := unsafe { GetStdHandle(0xFFFFFFF6) };
+    mut heard := []u8();
+    mut n := []u8[0; 4];
+    mut some := []u8[0; 4096];
+    while true {
+        if unsafe { ReadFile(from, some.cptr_mut(), 4096, n.cptr_mut(), 0) } == 0 { return 0; }
+        got := n[0].u64() | (n[1].u64() << 8);
+        if got == 0 { return 0; }
+        for i in got {
+            if some[i] != 10 { heard.push(some[i]); continue; }
+            job := match json::parse(&heard) { Ok(j) => j, Err(_) => { heard = []; tell("{\"id\": 0, \"err\": \"not understood\"}"); continue; } };
+            heard = [];
+            word := |key: &str, other: &str| -> string { Some(x) := job.get(key) else { return other.to_string(); }; Some(s) := x.as_str() else { return other.to_string(); }; s.to_string() };
+            id := if Some(x) := job.get("id") { x.as_i64() ?? 0 } else { 0 };
+            speed := if Some(x) := job.get("speed") { x.as_f64() ?? 1.0 } else { 1.0 };
+            t0 := host::now_ms();
+            if job.get("sounds").is_some() { tell(f"{{\"id\": {id}, \"sounds\": \"{quoted(&text_of(&v.all(&word("text", ""))))}\"}}"); continue; }
+            mut sound := []f32();
+            why := v.create(&word("text", ""), &word("voice", "bm_lewis"), speed, &mut sound);
+            if why.len() > 0 { tell(f"{{\"id\": {id}, \"err\": \"{quoted(&why)}\"}}"); continue; }
+            tell(f"{{\"id\": {id}, \"sr\": 24000, \"n\": {sound.len()}, \"ms\": {host::now_ms() - t0}}}");
+            at := room(sound.len() * 4);
+            for k in sound.len() { unsafe { from_exposed<f32>(at + k * 4).write(sound[k]); } }
+            send(at, sound.len() * 4);
+            give(at);
+        }
+    }
+    0
+}
