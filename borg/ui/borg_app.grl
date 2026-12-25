@@ -688,7 +688,8 @@ fn shows(kind: &str, e: &json::Value) -> string {
     if kind == "after" { return f"{{\"listen\": {yes(e, "want") && state == "ready" && !busy && !yes(e, "talking")}}}"; }
     if kind == "work" {
         // Work he sees: typed in the window, a job in the background. Never cut him off while he talks.
-        talks := state == "listening" || yes(e, "rec");
+        // Put away with a double press or the X, it stays away; the task goes on (his choice, 12-25).
+        talks := state == "listening" || state == "closed" || yes(e, "rec");
         prev := text(e, "prev");
         if yes(e, "active") {
             to := if !talks && state != "thinking" { "thinking" } else { "" };
