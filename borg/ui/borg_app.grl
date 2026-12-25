@@ -636,6 +636,7 @@ fn ask(sid: &str, id: &str, what: &str) {
 //      set (state, want, busy, bg) -> took; voice (state, said, busy) -> to; after (state, want, busy, talking) -> listen
 //      work (state, active, rec, bg, prev) -> to, bg, prev, note; stuck (...) -> stuck; face (state, busy, decoding, bg, fills) -> talk, edge
 // And about a finished answer:
+//      slash (text) -> text, key;   heard (text) -> do, arg, rest, save, clear, yes, no, back;   gate (text, now) -> way, tag, word
 //      answer (text) -> shown, suggest, saves, topic, says, clear;   file (mode, user, name, shown, topic, saves, root) -> filed
 const HOLD: f64 = 0.6;      // longer than this = he holds the key while he talks
 
@@ -940,7 +941,426 @@ fn shows(kind: &str, e: &json::Value) -> string {
     "".to_string()
 }
 
+// ---- patterns: a small reader of regular expressions, enough for the ones below (taken over letter for letter from borg_ui.py).
+// Letters are compared small. Every place in the pattern is tried at most once at every place of the text, so it cannot hang.
+struct Set { not: bool, ranges: [](u32, u32) = [], word: bool = false, no_word: bool = false, space: bool = false, no_space: bool = false }
+// Steps: 0 letter, 1 any, 2 set, 3 two ways (first, second), 4 jump, 5 remember the place, 6 start, 7 end, 8 word edge, 9 found
+struct Rx { ops: [](u64, i64, i64) = [], sets: []Set = [], groups: i64 = 1, p: []u32 = [], at: u64 = 0, all: bool = false }
+
+fn signs(t: &str) -> []u32 {
+    b := t.bytes();
+    mut out := []u32();
+    mut i: u64 = 0;
+    while i < b.len() {
+        c := b[i].u32();
+        n: u64 = if c < 0x80 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 };
+        if i + n > b.len() { break; }
+        mut v := if n == 1 { c } else if n == 2 { c & 0x1F } else if n == 3 { c & 0x0F } else { c & 0x07 };
+        for k in 1..n { v = (v << 6) | (b[i + k].u32() & 0x3F); }
+        out.push(v);
+        i += n;
+    }
+    out
+}
+fn unsigned(s: &[u32]) -> string {
+    mut out := []u8();
+    for v in s {
+        c := v.*;
+        if c < 0x80 { out.push(c.u8()); }
+        else if c < 0x800 { out.push((0xC0 | (c >> 6)).u8()); out.push((0x80 | (c & 63)).u8()); }
+        else if c < 0x10000 { out.push((0xE0 | (c >> 12)).u8()); out.push((0x80 | ((c >> 6) & 63)).u8()); out.push((0x80 | (c & 63)).u8()); }
+        else { out.push((0xF0 | (c >> 18)).u8()); out.push((0x80 | ((c >> 12) & 63)).u8()); out.push((0x80 | ((c >> 6) & 63)).u8()); out.push((0x80 | (c & 63)).u8()); }
+    }
+    out.to_text_lossy()
+}
+fn low(c: u32) -> u32 { if (c >= 65 && c <= 90) || (c >= 0xC0 && c <= 0xDE && c != 0xD7) { c + 32 } else if c == 0x152 { 0x153 } else { c } }
+fn wordy(c: u32) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 0xAA || c == 0xB2 || c == 0xB3 || c == 0xB5 || c == 0xB9 || c == 0xBA || (c >= 0xBC && c <= 0xBE) ||
+        (c >= 0xC0 && c < 0x2000 && c != 0xD7 && c != 0xF7) || (c >= 0x3040 && c < 0xD7A4)
+}
+fn blank(c: u32) -> bool { (c >= 9 && c <= 13) || (c >= 28 && c <= 32) || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 }
+
+fn rx(pattern: &str, all: bool) -> Rx {
+    mut r := Rx { p: signs(pattern), all, .. };
+    ops := r.ways();
+    r.ops = ops;
+    r.ops.push((9, 0, 0));
+    r
+}
+
+impl Rx {
+    fn here(&self) -> u32 { if self.at < self.p.len() { self.p[self.at] } else { 0 } }
+    fn set(&mut self, s: Set) -> [](u64, i64, i64) { self.sets.push(s); [(2u64, self.sets.len().i64() - 1, 0i64)] }
+
+    fn ways(&mut self) -> [](u64, i64, i64) {
+        mut left := self.row();
+        while self.at < self.p.len() && self.here() == 124 {
+            self.at += 1;
+            right := self.row();
+            mut both := [(3u64, 1i64, left.len().i64() + 2)];
+            for o in &left { both.push(o.*); }
+            both.push((4, right.len().i64() + 1, 0));
+            for o in &right { both.push(o.*); }
+            left = both;
+        }
+        left
+    }
+
+    fn row(&mut self) -> [](u64, i64, i64) {
+        mut out := [](u64, i64, i64)();
+        while self.at < self.p.len() && self.here() != 124 && self.here() != 41 {
+            one := self.one();
+            mut least: i64 = 1;
+            mut most: i64 = 1;
+            c := self.here();
+            if c == 63 { least = 0; self.at += 1; }
+            else if c == 42 { least = 0; most = -1; self.at += 1; }
+            else if c == 43 { most = -1; self.at += 1; }
+            else if c == 123 {
+                self.at += 1;
+                least = self.count();
+                most = least;
+                if self.here() == 44 { self.at += 1; most = if self.here() == 125 { -1 } else { self.count() }; }
+                self.at += 1;
+            }
+            lazy := (least != 1 || most != 1) && self.here() == 63;
+            if lazy { self.at += 1; }
+            n := one.len().i64();
+            for _ in least.u64() { for o in &one { out.push(o.*); } }
+            if most < 0 {
+                out.push(if lazy { (3u64, n + 2, 1i64) } else { (3u64, 1i64, n + 2) });
+                for o in &one { out.push(o.*); }
+                out.push((4, 0 - n - 1, 0));
+            } else {
+                for k in (most - least).u64() {
+                    away := (most - least - k.i64()) * (n + 1);
+                    out.push(if lazy { (3u64, away, 1i64) } else { (3u64, 1i64, away) });
+                    for o in &one { out.push(o.*); }
+                }
+            }
+        }
+        out
+    }
+
+    fn count(&mut self) -> i64 { mut v: i64 = 0; while self.here() >= 48 && self.here() <= 57 { v = v * 10 + (self.here() - 48).i64(); self.at += 1; } v }
+
+    // \w and friends into a set; anything else is the sign itself.
+    fn kind(c: u32, s: &mut Set) -> bool {
+        if c == 119 { s.word = true; } else if c == 87 { s.no_word = true; } else if c == 115 { s.space = true; } else if c == 83 { s.no_space = true; } else if c == 100 { s.ranges.push((48, 57)); } else { return false; }
+        true
+    }
+
+    fn one(&mut self) -> [](u64, i64, i64) {
+        c := self.here();
+        self.at += 1;
+        if c == 94 { return [(6u64, 0i64, 0i64)]; }
+        if c == 36 { return [(7u64, 0i64, 0i64)]; }
+        if c == 46 { return [(1u64, 0i64, 0i64)]; }
+        if c == 40 {
+            mut keep := true;
+            if self.here() == 63 {      // (?:...) or (?P<name>...)
+                self.at += 1;
+                if self.here() == 58 { keep = false; self.at += 1; } else { while self.here() != 62 { self.at += 1; } self.at += 1; }
+            }
+            g := self.groups;
+            if keep { self.groups += 1; }
+            inner := self.ways();
+            self.at += 1;
+            if !keep { return inner; }
+            mut out := [(5u64, g * 2, 0i64)];
+            for o in &inner { out.push(o.*); }
+            out.push((5, g * 2 + 1, 0));
+            return out;
+        }
+        if c == 91 {
+            mut s := Set { not: self.here() == 94, .. };
+            if s.not { self.at += 1; }
+            while self.at < self.p.len() && self.here() != 93 {
+                mut a := self.here();
+                self.at += 1;
+                if a == 92 { a = self.here(); self.at += 1; if Rx::kind(a, &mut s) { continue; } }
+                if self.here() == 45 && self.at + 1 < self.p.len() && self.p[self.at + 1] != 93 { self.at += 1; b := self.here(); self.at += 1; s.ranges.push((a, b)); }
+                else { s.ranges.push((a, a)); }
+            }
+            self.at += 1;
+            return self.set(s);
+        }
+        if c == 92 {
+            d := self.here();
+            self.at += 1;
+            if d == 98 { return [(8u64, 0i64, 0i64)]; }
+            mut s := Set { not: false, .. };
+            if Rx::kind(d, &mut s) { return self.set(s); }
+            return [(0u64, low(d).i64(), 0i64)];
+        }
+        [(0u64, low(c).i64(), 0i64)]
+    }
+
+    fn fits(&self, s: &Set, c: u32) -> bool {
+        mut is := (s.word && wordy(c)) || (s.no_word && !wordy(c)) || (s.space && blank(c)) || (s.no_space && !blank(c));
+        for r in &s.ranges { if (c >= r.0 && c <= r.1) || (low(c) >= r.0 && low(c) <= r.1) { is = true; } }
+        is != s.not
+    }
+
+    // Places of the whole and of every group (start, end; -1 = not used), or nothing.
+    fn find(&self, t: &[u32], anywhere: bool) -> ([]i64)? {
+        wide := t.len() + 1;
+        mut been := []bool[false; self.ops.len() * wide];
+        for start in 0..(if anywhere { wide } else { 1 }) {
+            mut caps := []i64[-1; self.groups.u64() * 2];
+            mut todo := [](i64, i64, i64)();       // step, place, -1; or -1, group, its old place
+            todo.push((0, start.i64(), -1));
+            while true {
+                Some(next) := todo.pop() else { break; };
+                if next.0 < 0 { caps[next.1.u64()] = next.2; continue; }
+                mut pc := next.0;
+                mut i := next.1.u64();
+                while true {
+                    spot := pc.u64() * wide + i;
+                    if been[spot] { break; }
+                    been[spot] = true;
+                    o := self.ops[pc.u64()];
+                    if o.0 == 9 { caps[0] = start.i64(); caps[1] = i.i64(); return Some(caps); }
+                    if o.0 == 3 { todo.push((pc + o.2, i.i64(), -1)); pc += o.1; continue; }
+                    if o.0 == 4 { pc += o.1; continue; }
+                    if o.0 == 5 { todo.push((-1, o.1, caps[o.1.u64()])); caps[o.1.u64()] = i.i64(); pc += 1; continue; }
+                    if o.0 == 6 { if i != 0 { break; } pc += 1; continue; }
+                    if o.0 == 7 { if i != t.len() && !(i + 1 == t.len() && t[i] == 10) { break; } pc += 1; continue; }
+                    if o.0 == 8 { a := i > 0 && wordy(t[i - 1]); b := i < t.len() && wordy(t[i]); if a == b { break; } pc += 1; continue; }
+                    if i >= t.len() { break; }
+                    c := t[i];
+                    good := if o.0 == 0 { low(c).i64() == o.1 } else if o.0 == 1 { self.all || c != 10 } else { self.fits(&self.sets[o.1.u64()], c) };
+                    if !good { break; }
+                    pc += 1;
+                    i += 1;
+                }
+            }
+        }
+        None
+    }
+    fn hits(&self, t: &[u32]) -> bool { self.find(t, false).is_some() }
+}
+
+fn part(t: &[u32], caps: &[i64], g: u64) -> string { if caps[g * 2] < 0 || caps[g * 2 + 1] < 0 { return "".to_string(); } unsigned(t[caps[g * 2].u64()..caps[g * 2 + 1].u64()]) }
+fn trimmed(t: &str) -> string { s := signs(t); mut a: u64 = 0; mut b := s.len(); while a < b && blank(s[a]) { a += 1; } while b > a && blank(s[b - 1]) { b -= 1; } unsigned(s[a..b]) }
+fn split_words(t: &str) -> []string {
+    mut out := []string();
+    mut now := []u32();
+    for c in signs(t) { if blank(c) { if now.len() > 0 { out.push(unsigned(&now)); now = []; } } else { now.push(c); } }
+    if now.len() > 0 { out.push(unsigned(&now)); }
+    out
+}
+
+// ---- what his words mean, before anything is asked (was expand_slash, local_cmd, find_app, cc_account, is_clear_cmd, _route,
+// topic_gate). Free: no question to Claude.
+const P_TYPE_ON: &static str = "^\\W*(type[\\s-]*only|text[\\s-]*(only|mode)|typing[\\s-]*mode)(\\s+(mode|on|please))*\\W*$";
+const P_TYPE_OFF: &static str = "^\\W*(voice[\\s-]*(mode|on)|talk[\\s-]*mode)(\\s+(on|please))*\\W*$";
+const P_ACCOUNT: &static str = "^\\W*(?:switch\\s+(?:to\\s+)?)?(?:cyber\\s*[cgk]h?r[oa]me?|c|see|sea)\\s*-?\\s*(?:number\\s*)?(1|2|one|two|to|too)\\W*$";
+const P_SHOW_UI: &static str = "^\\W*((hey|ok(ay)?|yo)\\W+)?(borg\\W+)?(please\\W+)?((can you |could you )?(open|opening|up ?in|upon|open in|show)( me)?( up)?( the| my)? (ui|u\\.? ?i\\.?|you i|interface|chat( window)?|window|panel)|ui|u\\.? ?i\\.?|you i)(\\W+please)?\\W*$";
+const P_FRESH: &static str = "^(\\W*(please\\W+)?(new (topic|conversation|chat|subject)|clear( the)?( conversation| chat)?|fresh start|start (fresh|over|a new (conversation|chat))|((all right|alright|ok(ay)?|yeah|so)\\W+)?(you can |please )?clear( it| everything| all)?)(\\W+please)?)+\\W*$";
+const P_YES: &static str = "^\\W*(yes|yeah|yep|yup|sure|ok(ay)?|do it|go ahead|of course|clear it)\\b";
+const P_NO: &static str = "^\\W*(no|nope|non|stay|keep (it|this)|don'?t)\\b";
+const P_BACK: &static str = "^\\W*(go back|go back to the (old|previous|last) (chat|topic)|wrong topic|previous (chat|topic)|undo (the )?switch)\\W*$";
+const P_SLASH: &static str = "^\\s*[/-]([a-z]+)\\b[ \\t]*(.*)$";
+const P_L_TIME: &static str = "^\\W*((hey|ok(ay)?|yo)\\W+)?(borg\\W+)?(please\\W+)?(can you |could you )?(what('?s| is) the time( now)?|what time is it( now)?|time|quelle heure( est-il)?|il est quelle heure)(\\W+please)?\\W*$";
+const P_L_USAGE: &static str = "^\\W*((hey|ok(ay)?|yo)\\W+)?(borg\\W+)?(please\\W+)?(can you |could you )?((what('?s| is) )?(my )?(usage|token usage)( left)?|how much (usage|tokens?) (do i have )?(is )?left|tokens left)(\\W+please)?\\W*$";
+const P_L_UNMUTE: &static str = "^\\W*((hey|ok(ay)?|yo)\\W+)?(borg\\W+)?(please\\W+)?(can you |could you )?(unmute|sound on|voice on|talk again)(\\W+please)?\\W*$";
+const P_L_MUTE: &static str = "^\\W*((hey|ok(ay)?|yo)\\W+)?(borg\\W+)?(please\\W+)?(can you |could you )?(mute|be quiet|silence|voice off|tais-toi)(\\W+please)?\\W*$";
+const P_L_VOLUP: &static str = "^\\W*((hey|ok(ay)?|yo)\\W+)?(borg\\W+)?(please\\W+)?(can you |could you )?((turn )?(the )?(volume|sound) up|louder|volume plus|monte le son)(\\W+please)?\\W*$";
+const P_L_VOLDOWN: &static str = "^\\W*((hey|ok(ay)?|yo)\\W+)?(borg\\W+)?(please\\W+)?(can you |could you )?((turn )?(the )?(volume|sound) down|quieter|volume moins|baisse le son)(\\W+please)?\\W*$";
+const P_L_VOLSET: &static str = "^\\W*((hey|ok(ay)?|yo)\\W+)?(borg\\W+)?(please\\W+)?(can you |could you )?(set )?(the )?volume( to)? (?P<n>\\d{1,3})( percent| ?%)?(\\W+please)?\\W*$";
+const P_L_OPEN: &static str = "^\\W*((hey|ok(ay)?|yo)\\W+)?(borg\\W+)?(please\\W+)?(can you |could you )?(open|launch|start|ouvre|lance)( up)? (?P<app>[\\w .+-]{2,30}?)(\\W+please)?\\W*$";
+const P_GATE: &static str = "(?:work(?:ing)? on|switch(?:ing)? to|go(?:ing)? (?:back )?to|back to|move to|change to|talk(?:ing)? about|let'?s (?:do|talk about|work on|go to|go back to)|open|continue(?: with| on)?|maybe|actually|now|travailler sur|bosser sur|passons à|on passe à|revenons à|parlons de|peut-être)";
+const P_ROUTE: &static str = "^\\W*(hey\\W+)?(borg|bork|board)\\b[\\s,.!?:-]*(.*)$";
+const P_CLEAR_SAVE: &static str = "^\\s*clear\\s+(and\\s+)?save\\b";
+const FILLER: &static str = "ahead all already alright and away board borg bork can chat clear conversation could do everything fine go good great history i it just let's lets memory now ok okay please right so straight sure thank thanks the then this to wanna want we whole will would yeah yep yes you yup";
+
+fn listed_in(all: &[string], one: &str) -> bool { for a in all { if a.bytes() == one.bytes() { return true; } } false }
+// Is folder a somewhere in folder b?
+fn inside(a: &str, b: &str) -> bool { x := a.bytes(); y := b.bytes(); x.len() > y.len() && x[..y.len()] == y[..] && x[y.len()] == 47 }
+fn among(all: &[&str], one: &str) -> bool { for a in all { if a.bytes() == one.bytes() { return true; } } false }
+
+struct Words { rx: [](string, Rx), }
+
+fn words() -> Words {
+    mut w := Words { rx: [] };
+    for (n, p) in [("TYPE_ON", P_TYPE_ON), ("TYPE_OFF", P_TYPE_OFF), ("ACCOUNT", P_ACCOUNT), ("SHOW_UI", P_SHOW_UI), ("FRESH", P_FRESH), ("YES", P_YES), ("NO", P_NO), ("BACK", P_BACK), ("SLASH", P_SLASH), ("L_TIME", P_L_TIME), ("L_USAGE", P_L_USAGE), ("L_UNMUTE", P_L_UNMUTE), ("L_MUTE", P_L_MUTE), ("L_VOLUP", P_L_VOLUP), ("L_VOLDOWN", P_L_VOLDOWN), ("L_VOLSET", P_L_VOLSET), ("L_OPEN", P_L_OPEN), ("ROUTE", P_ROUTE), ("CLEAR_SAVE", P_CLEAR_SAVE)] { w.rx.push((n.to_string(), rx(p, n == "SLASH" || n == "ROUTE"))); }
+    w
+}
+
+// The shortest shortcut on the start menu or desktop with this name in it.
+fn program(dir: &[u8], q: &str, deep: u64, best: &mut (u64, string)) {
+    if deep > 8 { return; }
+    for n in fs::list_dir(dir) ?? [][]u8() {
+        p := fs::join(dir, &n).bytes;
+        name := small(&n.to_text_lossy());
+        if name.ends_with(".lnk") {
+            stem := name.bytes()[..name.len() - 4].to_text_lossy();
+            if stem.find(q).is_some() && stem.find("uninstall").is_none() && length(&stem) < best.0 { best.* = (length(&stem), p.to_text_lossy()); }
+            continue;
+        }
+        md := fs::metadata(&p) ?? continue;
+        if md.is_dir() { program(&p, q, deep + 1, best); }
+    }
+}
+
+impl Words {
+    fn get(&self, name: &str, t: &[u32]) -> ([]i64)? { for r in &self.rx { if r.0 == name { return r.1.find(t, false); } } None }
+    fn is(&self, name: &str, t: &[u32]) -> bool { self.get(name, t).is_some() }
+
+    fn slash(&self, t: &str) -> string {
+        s := signs(t);
+        Some(c) := self.get("SLASH", &s) else { return f"{{\"text\": \"{escaped(t)}\", \"key\": \"\"}}"; };
+        mut key := small(&part(&s, &c, 1));
+        rest := trimmed(&part(&s, &c, 2));
+        for (a, k) in [("ct", "deep"), ("think", "deep"), ("dr", "doctor"), ("doc", "doctor"), ("fix", "doctor"), ("health", "doctor"), ("redo", "retry"), ("repeat", "again"), ("say", "again"), ("research", "r"), ("find", "r"), ("new", "clear"), ("start", "open"), ("exit", "quit"), ("shutdown", "quit")] { if key == a { key = k.to_string(); break; } }
+        for (k, full) in [
+    ("again", "__again__"),
+    ("retry", "__retry__"),
+    ("clear", "clear"),
+    ("deep", "Critical thinking, DEEP version (read skills\\critical_thinking\\deep.md first, full check): {}"),
+    ("r", "Research: {}"),
+    ("doctor", "__doctor__"),
+    ("type", "type only"),
+    ("voice", "voice mode"),
+    ("mute", "mute"),
+    ("unmute", "unmute"),
+    ("open", "open {}"),
+    ("quit", "__quit__"),
+        ] {
+            if key != k { continue; }
+            text := if Some(at) := full.find("{}") { f"{full.bytes()[..at].to_text_lossy()}{if rest.len() > 0 { rest } else if k == "deep" { "your last answer".to_string() } else { "".to_string() }}{full.bytes()[at + 2..].to_text_lossy()}" } else { f"{full} {rest}" };
+            return f"{{\"text\": \"{escaped(&trimmed(&text))}\", \"key\": \"{k}\"}}";
+        }
+        f"{{\"text\": \"{escaped(t)}\", \"key\": \"\"}}"
+    }
+
+    fn find_app(&self, name: &str) -> string {
+        mut q := small(&trimmed(name));
+        for (a, k) in [("unreal", "unreal engine"), ("ue5", "unreal engine"), ("unreal engine 5", "unreal engine"), ("ableton", "ableton live"), ("obs", "obs studio"), ("chrome", "google chrome"), ("epic", "epic games launcher"), ("word", "word"), ("excel", "excel")] { if q == a { q = k.to_string(); break; } }
+        if q.starts_with("the ") { q = q.bytes()[4..].to_text_lossy(); } else if q.starts_with("my ") { q = q.bytes()[3..].to_text_lossy(); }
+        if among(&["ui", "chat", "interface", "window", "panel"], &q) || length(&q) < 3 { return "".to_string(); }
+        mut best := (u64::MAX, "".to_string());
+        for (v, more) in [("ProgramData", "Microsoft/Windows/Start Menu/Programs"), ("APPDATA", "Microsoft/Windows/Start Menu/Programs"), ("USERPROFILE", "Desktop"), ("PUBLIC", "Desktop")] {
+            Some(base) := process::var(v) else { continue; };
+            program(&fs::join(&base, more.bytes()).bytes, &q, 0, &mut best);
+        }
+        best.1
+    }
+
+    fn clear(&self, t: &str) -> bool {
+        s := signs(&trimmed(t));
+        if self.is("FRESH", &s) { return true; }
+        mut all := []string();
+        mut now := "".to_string();
+        for c in small(t).bytes() { if (c >= 97 && c <= 122) || c == 39 { now.append(&[c].to_text_lossy()); } else if now.len() > 0 { all.push(now); now = "".to_string(); } }
+        if now.len() > 0 { all.push(now); }
+        if all.len() > 16 { return false; }
+        mut clear := false;
+        for x in &all {
+            if x == "clear" { clear = true; }
+            mut fine := false;
+            for f in split_words(FILLER) { if f.bytes() == x.bytes() { fine = true; } }
+            if !fine { return false; }
+        }
+        clear
+    }
+
+    fn heard(&self, t: &str) -> string {
+        s := signs(t);
+        mut act := "ask".to_string();
+        mut arg := "".to_string();
+        mut rest := t.to_string();
+        if self.is("TYPE_ON", &s) { act = "type".to_string(); }
+        else if self.is("TYPE_OFF", &s) { act = "voice".to_string(); }
+        else if Some(c) := self.get("ACCOUNT", &signs(&trimmed(t))) { n := small(&part(&signs(&trimmed(t)), &c, 1)); act = "account".to_string(); arg = (if n == "1" || n == "one" { "default" } else { "second" }).to_string(); }
+        else if self.is("SHOW_UI", &s) { act = "ui".to_string(); }
+        else {
+            bare := trimmed(t);
+            b := signs(&bare);
+            if split_words(t).len() <= 8 {
+                for k in ["time", "usage", "unmute", "mute", "volup", "voldown", "volset", "open"] {
+                    Some(c) := self.get(&f"L_{small_up(k)}", &b) else { continue; };
+                    if k == "volset" { arg = part(&b, &c, self.group("L_VOLSET")); }
+                    if k == "open" { arg = self.find_app(&part(&b, &c, self.group("L_OPEN"))); if arg.len() == 0 { break; } }
+                    act = k.to_string();
+                    break;
+                }
+            }
+            if act == "ask" {
+                if Some(c) := self.get("ROUTE", &signs(&trimmed(t))) { r := part(&signs(&trimmed(t)), &c, 3); rest = r; if trimmed(&rest).len() == 0 { act = "hello".to_string(); } }
+                else if bare.len() == 0 { act = "hello".to_string(); }
+            }
+        }
+        r := signs(&rest);
+        few := split_words(&rest).len() <= 6;
+        f"{{\"do\": \"{act}\", \"arg\": \"{escaped(&arg)}\", \"rest\": \"{escaped(&rest)}\", \"save\": {self.is("CLEAR_SAVE", &r)}, \"clear\": {self.clear(&rest)}, \"yes\": {few && self.is("YES", &r)}, \"no\": {few && self.is("NO", &r)}, \"back\": {self.is("BACK", &r)}}}"
+    }
+
+    // The number of the named group in the patterns that have one: the last but one of volume and open.
+    fn group(&self, name: &str) -> u64 { if name == "L_OPEN" { 9 } else { 10 } }
+
+    // "work on / switch to / maybe <topic>" -> switch; only its name -> ask; the same topic or nothing -> "".
+    fn gate(&self, t: &str, now: &str, topics: &[u8]) -> string {
+        none := "{\"way\": \"\", \"tag\": \"\", \"word\": \"\"}".to_string();
+        mut raw := topics.to_vec();
+        if raw.starts_with(b"\xEF\xBB\xBF") { raw = raw[3..].to_vec(); }
+        Some(doc) := parsed(&raw) else { return none; };
+        Some(all) := doc.as_object() else { return none; };
+        mut map := [](string, string)();           // topic -> folder, the last one counts
+        for m in all {
+            if m.key.starts_with("_") { continue; }
+            Some(v) := m.value.as_str() else { continue; };
+            k := topic_name(&m.key);
+            mut old := false;
+            for i in map.len() { if map[i].0 == k { map[i] = (k.to_string(), v.to_string()); old = true; } }
+            if !old { map.push((k, v.to_string())); }
+        }
+        folder := |k: &str| -> string { for m in &map { if m.0 == k { return m.1.to_string(); } } "".to_string() };
+        mine := folder(&topic_name(now));
+        if mine.len() == 0 { return none; }
+        skip := || -> []string { mut s := []string(); for x in ["board", "borg", "general", "these", "tokens"] { s.push(x.to_string()); } s }();
+        mut names := [](string, string)();         // word he may use -> topic
+        for m in &map { if !listed_in(&skip, &m.0) { names.push((m.0.to_string(), m.0.to_string())); } }
+        if Some(xv) := doc.get("_gate_aliases") { if Some(extra) := xv.as_object() { for m in extra {
+            Some(v) := m.value.as_str() else { continue; };
+            to := small(v);
+            if folder(&to).len() == 0 { continue; }
+            k := small(&m.key);
+            mut old := false;
+            for i in names.len() { if names[i].0 == k { names[i] = (k.to_string(), to.to_string()); old = true; } }
+            if !old { names.push((k, to)); }
+        } } }
+        mut said := []u32[32; 1];
+        mut gap := false;
+        for c in signs(&small(t)) { if wordy(c) || c == 39 || c == 32 { said.push(c); gap = false; } else if !gap { said.push(32); gap = true; } }
+        said.push(32);
+        whole := unsigned(&said);
+        mut ask := none.to_string();
+        mut longest: u64 = 0;
+        for n in &names { longest = longest.max(length(&n.0)); }
+        for back in longest {
+            size := longest - back;
+            for n in &names {
+                if length(&n.0) != size || whole.find(&n.0).is_none() { continue; }
+                to := folder(&n.1);
+                if to.len() == 0 || to == mine || inside(&to, &mine) || inside(&mine, &to) { continue; }
+                mut tag := n.1.to_string();
+                for m in &map { if m.1 == to && !listed_in(&skip, &m.0) { tag = m.0.to_string(); break; } }
+                mut plain := "".to_string();
+                for c in signs(&n.0) { if !wordy(c) { plain.append("\\"); } plain.append(&unsigned(&[c])); }
+                if rx(&f"\\b{P_GATE}\\s+(?:(?:my|the|our|on|with|la|le|ma|mon)\\s+){{0,2}}{plain}\\b", false).find(&said, true).is_some() { return f"{{\"way\": \"switch\", \"tag\": \"{escaped(&tag)}\", \"word\": \"{escaped(&n.0)}\"}}"; }
+                if ask == none && !among(&["app", "class", "game", "music", "school", "unreal"], &n.0) && rx(&f"\\b{plain}\\b", false).find(&said, true).is_some() { ask = f"{{\"way\": \"ask\", \"tag\": \"{escaped(&tag)}\", \"word\": \"{escaped(&n.0)}\"}}"; }
+            }
+        }
+        ask
+    }
+}
+
+fn small_up(t: &str) -> string { mut out := []u8(); for c in t.bytes() { out.push(if c >= 97 && c <= 122 { c - 32 } else { c }); } out.to_text_lossy() }
+
 fn mind(settings: &[u8]) {
+    said := words();
     from := unsafe { GetStdHandle(0xFFFFFFF6) };
     mut m := Mind { .. };
     mut heard := []u8();
@@ -955,7 +1375,9 @@ fn mind(settings: &[u8]) {
             Some(e) := parsed(&heard) else { heard = []; out("{\"do\": []}"); continue; };
             heard = [];
             kind := text(&e, "e");
-            seen := if kind == "answer" { answer(&text(&e, "text")) } else if kind == "file" { keep(&e) } else { shows(&kind, &e) };
+            seen := if kind == "slash" { said.slash(&text(&e, "text")) } else if kind == "heard" { said.heard(&text(&e, "text")) }
+                else if kind == "gate" { said.gate(&text(&e, "text"), &text(&e, "now"), &(fs::read(&file("context/projects/topics.json")) ?? []u8())) }
+                else if kind == "answer" { answer(&text(&e, "text")) } else if kind == "file" { keep(&e) } else { shows(&kind, &e) };
             if seen.len() > 0 { out(&seen); continue; }
             // He may have changed a setting since the last press.
             if kind != "level" || number(&e, "t0", 0.0) != m.mic { if Some(new) := parsed(&(fs::read(settings) ?? []u8())) { c = new; } }
