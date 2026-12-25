@@ -14,6 +14,8 @@ use process;
 // BorgD.prompt); `follow <chat> <number>` tells the same about everything after that number, for the test.
 // Second half: `watch` looks at the chat every second while the app itself is not asking (busy_now and _typed_voice), `steer`
 // puts words into a running answer.
+// Piece 3, first part: `mind` decides what a press of the Copilot key means and when he has stopped talking (was _down, _up and
+// _level). One event a line in, one decision a line out.
 // Written to context/accounts.json: {"acct": line for the window, "switched": name or "", "raw": answer of `borg accounts`}.
 extern "C" lib "kernel32" fn OpenProcess(rights: u32, inherit: i32, id: u32) -> u64;
 extern "C" lib "kernel32" fn WaitForSingleObject(h: u64, ms: u32) -> u32;
@@ -575,8 +577,126 @@ fn ask(sid: &str, id: &str, what: &str) {
     out("{\"k\": \"end\"}");
 }
 
+// ---- the mind ----
+// In:  {"e": "down", "t": seconds, "state": "ready", "open": true}   (open = the window is there)
+//      {"e": "up", "t": seconds, "state": "listening"}
+//      {"e": "level", "t": seconds, "t0": when the microphone opened, "v": loudness 0 to 1, "sound": anything recorded yet,
+//       "held": key down, "timeout": opened by itself after a question}
+// Out: {"do": ["quiet", "listen"], "why": "..."}. quiet = stop talking, listen, ready, show = the window in a moment, hide, close,
+//      finish = he is done, write it down.
+const HOLD: f64 = 0.6;      // longer than this = he holds the key while he talks
+
+struct Mind {
+    tap: f64 = 0.0,             // when a short press ended
+    swallow: bool = false,      // the release belongs to a press that is dealt with
+    down: f64 = 0.0,
+    opened: bool = false,       // this press opened the microphone
+    mic: f64 = -1.0,            // the listening these belong to
+    ema: f64 = -1.0,
+    floor: f64 = 1.0,
+    peak: f64 = 0.0,
+    spoke: bool = false,
+    quiet_since: f64 = 0.0,
+    first_loud: f64 = 0.0,
+    last_loud: f64 = 0.0
+}
+
+fn yes(v: &json::Value, key: &str) -> bool { Some(x) := v.get(key) else { return false; }; x.as_bool() ?? false }
+fn tenth(v: f64) -> string { n := (v * 1000.0).round().i64(); f"{n / 1000}.{if n % 1000 < 100 { "0" } else { "" }}{if n % 1000 < 10 { "0" } else { "" }}{n % 1000}" }
+
+impl Mind {
+    fn press(&mut self, e: &json::Value, c: &json::Value) -> []string {
+        mut todo := []string();
+        now := number(e, "t", 0.0);
+        state := text(e, "state");
+        if now - self.tap < number(c, "double_tap_seconds", 1.2) && state != "closed" {
+            // Twice: everything away, like the X. A running task goes on (his choice, 12-25).
+            self.tap = 0.0; self.swallow = true;
+            todo.push("hide".to_string()); todo.push("close".to_string());
+            return todo;
+        }
+        self.swallow = false; self.down = now; self.opened = false;
+        typing := yes(c, "text_only");
+        // The circle comes first; a window that is already open comes to the front, and typing needs it.
+        if typing || yes(e, "open") { todo.push("show".to_string()); }
+        if typing { self.swallow = true; self.tap = now; todo.push("ready".to_string()); return todo; }
+        if state == "closed" || state == "ready" || state == "speaking" { self.opened = true; todo.push("quiet".to_string()); todo.push("listen".to_string()); }
+        else if state == "thinking" { self.opened = true; todo.push("listen".to_string()); }      // something extra, next to the work
+        todo
+    }
+
+    fn release(&mut self, e: &json::Value) -> []string {
+        mut todo := []string();
+        now := number(e, "t", 0.0);
+        if self.swallow { self.swallow = false; return todo; }
+        held := now - self.down;
+        if held < HOLD { self.tap = now; }
+        if text(e, "state") == "listening" && (held >= HOLD || !self.opened) { todo.push("finish".to_string()); }
+        todo
+    }
+
+    // The bar follows the noise in the room and is never above the setting; a short "yes" ends after a shorter silence.
+    fn level(&mut self, e: &json::Value, c: &json::Value) -> string {
+        now := number(e, "t", 0.0);
+        t0 := number(e, "t0", 0.0);
+        v := number(e, "v", 0.0);
+        if t0 != self.mic { self.mic = t0; self.ema = -1.0; self.floor = 1.0; self.peak = 0.0; self.spoke = false; self.quiet_since = 0.0; self.first_loud = 0.0; self.last_loud = 0.0; }
+        if yes(e, "sound") && now - t0 > 0.4 {
+            self.ema = if self.ema < 0.0 { v } else { 0.7 * self.ema + 0.3 * v };
+            self.floor = self.floor.min(self.ema);
+        }
+        self.peak = self.peak.max(v);
+        low := if self.floor < 1.0 { self.floor } else { 0.0 };
+        bar := number(c, "auto_listen_level", 0.2).min(number(c, "auto_listen_min", 0.08).max(3.0 * low));
+        quiet := (0.75 * bar).min((0.75 * bar).min(0.15).max(1.5 * low));
+        figures := f"peak={tenth(self.peak)} floor={tenth(low)} bar={tenth(bar)}";
+        if v > bar {
+            self.spoke = true; self.quiet_since = 0.0; self.last_loud = now;
+            if self.first_loud == 0.0 { self.first_loud = now; }
+        } else if self.spoke && v < quiet && !yes(e, "held") {
+            if self.quiet_since == 0.0 { self.quiet_since = now; }
+            short := self.last_loud - self.first_loud < number(c, "short_answer_seconds", 1.2);
+            need := if short { number(c, "short_answer_pause", 1.0) } else { number(c, "auto_listen_pause", 2.0) };
+            if now - self.quiet_since > need { return f"pause{if short { " (short)" } else { "" }} {figures}"; }
+        }
+        // Never thrown away unread: the speech recognition decides whether anything was said.
+        if yes(e, "timeout") && !self.spoke && now - t0 > number(c, "auto_listen_timeout", 10.0) { return f"timeout {figures}"; }
+        "".to_string()
+    }
+}
+
+fn mind(settings: &[u8]) {
+    from := unsafe { GetStdHandle(0xFFFFFFF6) };
+    mut m := Mind { .. };
+    mut heard := []u8();
+    mut n := []u8[0; 4];
+    mut room := []u8[0; 1024];
+    mut c := parsed(&(fs::read(settings) ?? b"{}".to_vec())) ?? return;
+    while true {
+        if unsafe { ReadFile(from, room.cptr_mut(), 1024, n.cptr_mut(), 0) } == 0 { return; }
+        if u32_of(&n) == 0 { return; }
+        for i in u32_of(&n).u64() {
+            if room[i] != 10 { heard.push(room[i]); continue; }
+            Some(e) := parsed(&heard) else { heard = []; out("{\"do\": []}"); continue; };
+            heard = [];
+            kind := text(&e, "e");
+            // He may have changed a setting since the last press.
+            if kind != "level" || number(&e, "t0", 0.0) != m.mic { if Some(new) := parsed(&(fs::read(settings) ?? []u8())) { c = new; } }
+            mut why := "".to_string();
+            mut todo := []string();
+            if kind == "down" { todo = m.press(&e, &c); }
+            else if kind == "up" { todo = m.release(&e); }
+            else if kind == "level" { why = m.level(&e, &c); if why.len() > 0 { todo.push("finish".to_string()); } }
+            mut list := "".to_string();
+            for k in todo.len() { if k > 0 { list.append(", "); } list.append(&f"\"{todo[k]}\""); }
+            out(&f"{{\"do\": [{list}], \"why\": \"{why}\"}}");
+        }
+    }
+}
+
 fn main() -> u64 {
     args := env::args();
+    if args.len() >= 2 && args[1] == "mind" { mind(&(if args.len() == 3 { args[2].bytes().to_vec() } else { file("config.json") })); return 0; }
     if args.len() == 4 && args[1] == "follow" {
         mut n: i64 = 0;
         for c in args[3].bytes() { if c >= 48 && c <= 57 { n = n * 10 + (c - 48).i64(); } }
