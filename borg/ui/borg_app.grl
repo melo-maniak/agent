@@ -2326,7 +2326,7 @@ impl Core {
             } else if k == "done" { self.active = self.active.saturating_sub(1); }
             else if k == "french" {
                 f := file(&f"context/run/french_{number(&e, "seq", 0.0).i64()}.wav").to_text_lossy();
-                self.jobs.push(Job { what: "french".to_string(), kid: launch(f"\"{file(".venv/Scripts/python.exe").to_text_lossy()}\" \"{file("french.py").to_text_lossy()}\" \"{f}\" \"{quoted_arg(&text(&e, "text"))}\"", 0), a: f"{number(&e, "seq", 0.0).i64()}", b: f, t0: host::now_ms(), .. });
+                self.jobs.push(Job { what: "french".to_string(), kid: launch(f"\"{file("app/bin/borg-voice.exe").to_text_lossy()}\" french \"{file("app/voice").to_text_lossy()}\" \"{file("voices/gilles.onnx").to_text_lossy()}\" \"{f}\" {(self.pace() * 1000.0).round().i64()} \"{quoted_arg(&text(&e, "text"))}\"", 0), a: f"{number(&e, "seq", 0.0).i64()}", b: f, t0: host::now_ms(), .. });
             } else { self.log(&f"Grail speaker: {text(&e, "v")}{text(&e, "why")}"); }
         }
         if self.mouth.gone && self.mouth.tries < 5 && host::now_ms() - self.mouth.born > 1000 { tries := self.mouth.tries + 1; self.mouth.shut(); self.active = 0; self.start_mouth(tries); }
