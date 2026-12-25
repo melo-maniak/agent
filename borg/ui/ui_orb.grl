@@ -10,7 +10,7 @@ use ui_window;
 // The turning 4D shape beside the status row. Every step has its own shape and colour:
 //   ready      silver  16-cell          listening  red     3,4-duoprism
 //   thinking   purple  Hopf rings       reading    green   24-cell
-//   writing    blue    5-cell           running    teal    3,5 torus knot (his choice 12-25)
+//   writing    blue    5,5-prism        running    teal    3,5 torus knot (his choice 12-25)
 //   speaking   orange  3-sphere
 pub const READY: u64 = 0;
 pub const THINK: u64 = 1;
@@ -109,9 +109,15 @@ fn shapes() -> []Shape {
             for k in 4 { cell16.push(if k == i { s } else { 0.0 }); }
         }
     }
-    // Five corners, each joined to all others: the simplest 4D solid.
-    low := -0.4472136;
-    cell5 := []f64[1.0, 1.0, 1.0, low, 1.0, -1.0, -1.0, low, -1.0, 1.0, -1.0, low, -1.0, -1.0, 1.0, low, 0.0, 0.0, 0.0, 1.7888544];
+    // A pentagon in one plane times a pentagon in the other (his choice 12-25).
+    mut penta := []f64();
+    for i in 5 {
+        for j in 5 {
+            a := TAU * i.f64() / 5.0;
+            b := TAU * j.f64() / 5.0;
+            penta.push(a.cos()); penta.push(a.sin()); penta.push(b.cos()); penta.push(b.sin());
+        }
+    }
     mut cell24 := []f64();
     for i in 4 {
         for j in (i + 1)..4 {
@@ -160,7 +166,7 @@ fn shapes() -> []Shape {
     out.push(solid(cell16, 2.0, 2.0, 1.05));
     out.push(hopf);
     out.push(solid(cell24, 2.0, 2.0, 0.74));
-    out.push(solid(cell5, 8.0, 8.0, 0.74));
+    out.push(solid(penta, 1.381966, 1.381966, 0.74));
     out.push(knot);
     out.push(solid(prism, 2.0, 3.0, 0.72));
     out.push(glome);
