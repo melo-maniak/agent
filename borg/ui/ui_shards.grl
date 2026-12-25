@@ -350,6 +350,7 @@ pub struct Pane {
     // The folder he just opened: its page goes beside the pane.
     pub picked: u64 = u64::MAX,
     pub closed: bool = false,
+    pub browse: bool = false,
     pub typing: u8 = 0,
     pos: f64 = 0.0,
     slide_from: f64 = 0.0,
@@ -802,7 +803,7 @@ impl Pane {
         else if act == ACT_EXTRA { self.extra_open = !self.extra_open; self.size_extra(); }
         else if act == ACT_STEP { self.step_open = if self.step_open == at { u64::MAX } else { at }; self.size_extra(); }
         else if act == ACT_TOOL {
-            if at == 7 { command("/quit"); } else { tool(["library", "browser", "oldchat", "meeting", "record", "sphere", "restart"][at]); }
+            if at == 7 { command("/quit"); } else if at == 1 { self.browse = true; } else { tool(["library", "browser", "oldchat", "meeting", "record", "sphere", "restart"][at]); }
         } else if act == ACT_FOLDER {
             if self.query.len() > 0 { self.open_folder(at); }
             else {

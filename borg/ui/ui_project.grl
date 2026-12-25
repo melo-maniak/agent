@@ -110,8 +110,7 @@ impl Page {
     // What the window itself has to do: DO_CONTINUE, DO_CLOSE, or open_chat is filled.
     pub fn click(&mut self, x: i64, y: i64) -> u64 {
         act := self.at(x, y);
-        if act == DO_TRACKER { ui_shards::explore(fs::join(&self.dir, b"tracker.html").bytes); }
-        else if act == DO_FOLDER { ui_shards::explore(self.dir.to_vec()); }
+        if act == DO_FOLDER { ui_shards::explore(self.dir.to_vec()); }
         else if act >= DO_FILE { ui_shards::explore(fs::join(&self.dir, self.items[act - DO_FILE].name.bytes()).bytes); }
         else if act >= DO_CHAT {
             i := act - DO_CHAT;
@@ -119,6 +118,12 @@ impl Page {
             else { self.told = if self.told == i { u64::MAX } else { i }; }
         }
         act
+    }
+
+    pub fn tracker_url(&self) -> string {
+        mut out := "file:///".to_string();
+        for c in fs::join(&self.dir, b"tracker.html").bytes { out.append(&(if c == 32 { "%20".to_string() } else if c == 92 { "/".to_string() } else { [c].to_text_lossy() })); }
+        out
     }
 
     pub fn words(&self) -> string { f"Let's continue with {self.label}. Read context/projects/{self.label}/page.md and the end of its notes.md, tell me in two sentences where we were, then carry on." }

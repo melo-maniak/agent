@@ -11,6 +11,7 @@ use ui_edit;
 use ui_geometry;
 use ui_rows;
 use ui_reading;
+use ui_browser;
 use ui_cyber;
 use ui_project;
 use ui_orb;
@@ -669,6 +670,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
     mut side := ui_shards::side();
     mut cyber := ui_cyber::new();
     mut project := ui_project::new();
+    mut web := ui_browser::new();
     mut choice_rects := []ui_geometry::Rect();
     mut bg_pop := ui_bg::new();
     mut settings := ui_settings::new();
@@ -941,7 +943,8 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     shards.glide(w, beside);
                     side.glide(w, beside && app.voice.steps && !shards.shown);
                     reader.push = shards.push.max(side.push);
-                    reader.give = shards.give.max(side.push);
+                    if shards.browse { shards.browse = false; web.toggle(w); }
+                    reader.give = shards.give.max(side.push) + web.glide(w, beside);
                     w.veil = shards.veil;
                     w.set_text_alpha(1.0);
                     if app.transcript.type_on(ui_window::ticks()) { reader.typing_moved = true; }
@@ -956,6 +959,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                     else { reader.paint(w, app, bottom, chat); }
                     w.veil = 1.0;
                     w.set_text_alpha(1.0);
+                    web.paint(w, bottom);
                     if echo.len() > 0 && !cyber_page { ui_reading::Reader::paint_echo(w, &echo, 32 + reader.push, bottom, chat - 64 - reader.give); }
                     if app.live && app.transcript.len() == 0 && echo.len() == 0 && !cyber_page {
                         empty_w := (chat - 64).max(240);
@@ -1192,7 +1196,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
         orb_anim := reading && w.calm && !editing && !w.minimised();
         spinner_anim := (reading && (app.running || app.compacting || app.transcript.has_active_tool() || app.transcript.has_active_compaction() || !app.live)) || resume_running;
         pulse_anim := reading && app.dict_state == 1;
-        anim_active := picker.animating() || goal_pop.animating() || plan_pop.animating() || bg_pop.animating() || settings.animating() || team_pop.animating() || (reading && shards.animating()) || reader.chevron_animating() || list_anim || w.fading || mode_glow.active();
+        anim_active := web.animating() || picker.animating() || goal_pop.animating() || plan_pop.animating() || bg_pop.animating() || settings.animating() || team_pop.animating() || (reading && shards.animating()) || reader.chevron_animating() || list_anim || w.fading || mode_glow.active();
         if anim_active || reader.moving() || (reading && shards.stale()) { app.dirty = true; }
         ms := if batching { 0.i32() }
             else if reader.moving() || terminal.busy() { app.wait_ms().min(12) }
@@ -1271,6 +1275,9 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 && (ui_geometry::contains(cyber.borg_tab, x, y) || ui_geometry::contains(cyber.cyber_tab, x, y)) {
                 shape = .Hand;
                 hkey = 5643;
+            } else if reading && !editing && w.calm && ui_geometry::contains(web.area, x, y) {
+                if web.over_link(x, y) { shape = .Hand; }
+                hkey = 6000 + (x / 12).u64();
             } else if reading && !editing && project.on && !shards.contains(x, y) && y > 36 && ui_geometry::contains(project.area, x, y) {
                 if project.over_link(x, y) { shape = .Hand; }
                 hkey = 5900 + (y / 10).u64();
@@ -1587,6 +1594,20 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 app.dirty = true;
                 continue;
             }
+            if e.kind == 0x401 && w.calm && w.coordinates(&mut e) {
+                if ui_geometry::contains(web.area, e.x.i64(), e.y.i64()) {
+                    web.click(w, e.x.i64(), e.y.i64());
+                    app.dirty = true;
+                    continue;
+                }
+                web.typing = false;
+            }
+            if web.typing && (e.kind == 0x300 || e.kind == 0x303) {
+                if e.kind == 0x303 { data := ui_window::input(e); web.write(&data.bytes); }
+                else { web.key(w, e.code, (e.y.to_bits() & 0xc0) != 0); }
+                app.dirty = true;
+                continue;
+            }
             if e.kind == 0x403 && project.on && ui_geometry::contains(project.area, sx.i64(), sy.i64()) {
                 project.wheel(if e.y.to_bits() == 1 { -e.x.f64() } else { e.x.f64() });
                 app.dirty = true;
@@ -1607,6 +1628,7 @@ fn browse(w: &mut ui_window::Window, app: &mut ui_sessions::Browser, store: &mut
                 }
                 if project.on && e.y.i64() > 36 && ui_geometry::contains(project.area, e.x.i64(), e.y.i64()) {
                     act := project.click(e.x.i64(), e.y.i64());
+                    if act == ui_project::DO_TRACKER { web.go(w, &project.tracker_url()); }
                     if act == ui_project::DO_CLOSE || act == ui_project::DO_CONTINUE { project.on = false; }
                     if act == ui_project::DO_CONTINUE && draft < drafts.len() {
                         // Sent at once, unless he was writing something or Borg is busy.

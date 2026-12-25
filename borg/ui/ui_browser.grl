@@ -1,0 +1,202 @@
+module ui_browser;
+use borg_paths;
+use fs;
+use host;
+use process;
+use ui_geometry;
+use ui_window;
+
+// The browser at the right of the chat (his wish, 12-25). The page itself is borg-browser.exe, a window of its own that lies
+// exactly on the hole kept free here; this draws the bar above it. They talk through properties of the Borg window
+// (BorgWebOn, BorgWebX / Y / W / H in screen points, BorgWebDo = count * 16 + 1 back, 2 forward, 3 reload, 4 go) and two
+// small files in ~/Borg/context: browser_go.txt (address) and browser_now.txt (address and title, written by the page).
+
+const WHITE: u32 = 0xe6e1e4;
+const DIM: u32 = 0x9aa0ab;
+const GOLD: u32 = 0xffc48a;
+const BAR: i64 = 40;
+
+const DO_BACK: u64 = 1;
+const DO_FORWARD: u64 = 2;
+const DO_RELOAD: u64 = 3;
+const DO_GO: u64 = 4;
+const DO_TYPE: u64 = 5;
+const DO_WIDE: u64 = 6;
+const DO_CLOSE: u64 = 7;
+
+pub struct Web {
+    pub on: bool = false,
+    pub typing: bool = false,
+    pub area: ui_geometry::Rect = ui_geometry::Rect { x: 0, y: 0, w: 0, h: 0 },
+    wide: bool = false,
+    pos: f64 = 0.0,
+    last_ns: u64 = 0,
+    look_ns: u64 = 0,
+    start_ns: u64 = 0,
+    asked: u64 = 0,
+    url: string = "".to_string(),
+    title: string = "".to_string(),
+    typed: string = "".to_string(),
+    hits: [](ui_geometry::Rect, u64) = []
+}
+
+pub fn new() -> Web { Web { .. } }
+
+fn rect(x: i64, y: i64, w: i64, h: i64) -> ui_geometry::Rect { ui_geometry::Rect { x, y, w, h } }
+fn file(name: &str) -> []u8 { fs::join(&fs::join(&borg_paths::home(), b"Borg/context").bytes, name.bytes()).bytes }
+
+// What he typed: an address as it is, "name.com" with https in front, anything else is a search.
+fn address(text: &str) -> string {
+    t := text.trim();
+    if t.find("://").is_some() || t.starts_with("about:") { return t.to_string(); }
+    if t.find(" ").is_none() && (t.find(".").is_some() || t.starts_with("localhost")) {
+        return if t.starts_with("localhost") || t.starts_with("127.") { f"http://{t}" } else { f"https://{t}" };
+    }
+    mut q := "".to_string();
+    digits := b"0123456789ABCDEF";
+    for c in t.bytes() {
+        plain := (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+        if plain { q.append(&[c].to_text_lossy()); }
+        else { q.append(&[b'%', digits[(c >> 4).u64()], digits[(c & 15).u64()]].to_text_lossy()); }
+    }
+    f"https://duckduckgo.com/?q={q}"
+}
+
+impl Web {
+    fn order(&mut self, w: &ui_window::Window, what: u64) {
+        self.asked += 1;
+        w.tell("BorgWebDo", self.asked * 16 + what);
+    }
+
+    pub fn go(&mut self, w: &ui_window::Window, text: &str) {
+        self.on = true;
+        self.typing = false;
+        self.url = address(text);
+        self.title = "".to_string();
+        match fs::write(&file("browser_go.txt"), self.url.bytes()) { Ok(_) => {}, Err(_) => {} }
+        self.order(w, DO_GO);
+    }
+
+    pub fn toggle(&mut self, w: &ui_window::Window) {
+        if self.on { self.on = false; self.typing = false; }
+        else if self.url.len() == 0 { self.go(w, "https://duckduckgo.com"); }
+        else { self.on = true; }
+    }
+
+    // The room it takes at the right of the chat, sliding in and out.
+    pub fn glide(&mut self, w: &ui_window::Window, beside: bool) -> i64 {
+        now := ui_window::ticks();
+        dt := (now.saturating_sub(self.last_ns).f64() / 1.0e9).min(0.05);
+        self.last_ns = now;
+        to := if self.on && beside { 1.0 } else { 0.0 };
+        self.pos += (to - self.pos) * (if w.prefs.reduced { 1.0 } else { (dt * 9.0).min(1.0) });
+        if (to - self.pos).abs() < 0.003 { self.pos = to; }
+        ((self.pos * self.full_width(w).f64()).round()).i64()
+    }
+
+    fn full_width(&self, w: &ui_window::Window) -> i64 {
+        if self.wide || w.width < 900 { w.width - 40 } else { (w.width * 54 / 100).min(1100) }
+    }
+
+    pub fn animating(&self) -> bool { self.pos > 0.0 && self.pos < 1.0 || (self.on && self.pos == 0.0) }
+
+    pub fn write(&mut self, bytes: &[u8]) {
+        mut b := self.typed.bytes().to_vec();
+        for c in bytes { if c >= 32 && b.len() < 600 { b.push(c); } }
+        self.typed = b.to_text_lossy();
+    }
+
+    pub fn key(&mut self, w: &ui_window::Window, code: u32, ctrl: bool) {
+        if code == 41 { self.typing = false; }
+        else if code == 25 && ctrl { clip := ui_window::copied(); self.write(&clip); }
+        else if code == 40 {
+            t := self.typed.to_string();
+            if t.trim().len() > 0 { self.go(w, &t); } else { self.typing = false; }
+        } else if code == 42 {
+            mut b := self.typed.bytes().to_vec();
+            while b.len() > 0 {
+                Some(last) := b.pop() else { break; };
+                if (last & 0xc0) != 0x80 { break; }
+            }
+            self.typed = b.to_text_lossy();
+        }
+    }
+
+    fn at(&self, x: i64, y: i64) -> u64 {
+        for h in &self.hits { if ui_geometry::contains(h.0, x, y) { return h.1; } }
+        0
+    }
+    pub fn over_link(&self, x: i64, y: i64) -> bool { self.at(x, y) != 0 }
+
+    pub fn click(&mut self, w: &ui_window::Window, x: i64, y: i64) {
+        act := self.at(x, y);
+        self.typing = act == DO_TYPE;
+        if act == DO_TYPE { self.typed = "".to_string(); }
+        else if act == DO_WIDE { self.wide = !self.wide; }
+        else if act == DO_CLOSE { self.on = false; }
+        else if act != 0 { self.order(w, act); }
+    }
+
+    fn button(&mut self, w: &mut ui_window::Window, x: i64, y: i64, text: &str, name: &str, act: u64) {
+        r := rect(x, y, 30, 28);
+        self.hits.push((r, act));
+        w.describe(.Button, name, "", false, r.x, r.y, r.w, r.h);
+        (px, py) := w.pointer_pos();
+        hot := px > 0.0 && ui_geometry::contains(r, px.i64(), py.i64());
+        if hot { w.card(r, 8.0, 3.0, 0.0, 0xff9f43, 0.20, 0xff9f43, 0.20, 0, 0.0); }
+        tw := w.label_width(text, 15.0, 550.0) ?? 12;
+        w.label(x + (30 - tw) / 2, y + 20, tw + 4, text, if hot { 0xffffff } else { GOLD }, 15.0, 550.0);
+    }
+
+    pub fn paint(&mut self, w: &mut ui_window::Window, bottom: i64) {
+        self.hits = [];
+        settled := self.on && self.pos >= 1.0;
+        w.tell("BorgWebOn", if settled { 1 } else { 0 });
+        if self.pos <= 0.0 { self.area = rect(0, 0, 0, 0); return; }
+        now := ui_window::ticks();
+        // The page's own program starts with the first opening, and again if it is gone.
+        if self.on && w.told("BorgWebAlive") == 0 && now.saturating_sub(self.start_ns) > 6_000_000_000 {
+            self.start_ns = now;
+            home := fs::join(&borg_paths::home(), b"Borg").bytes;
+            _ := host::spawn([fs::join(&home, b"app/bin/borg-browser.exe").bytes, f"{w.native()}".bytes().to_vec()], process::environment_entries(), 1, 2);
+        }
+        if now.saturating_sub(self.look_ns) > 250_000_000 {
+            self.look_ns = now;
+            raw := fs::read(&file("browser_now.txt")) ?? []u8();
+            if Some(cut) := raw.find("\n") {
+                self.url = raw[..cut].trim().to_text_lossy();
+                self.title = raw[cut + 1..].trim().to_text_lossy();
+            }
+        }
+        full := self.full_width(w);
+        gap: i64 = if self.wide { 0 } else { 12 };
+        x := w.width - 16 - (self.pos * full.f64()).round().i64() + gap;
+        wide := w.width - 16 - x;
+        self.area = rect(x, 42, wide, (bottom - 46).max(80));
+        w.set_text_alpha(self.pos);
+        w.card(self.area, 12.0, 3.0, 1.0, 0x10141b, 0.92 * self.pos, 0x10141b, 0.92 * self.pos, 0xffffff, 0.16 * self.pos);
+        y := self.area.y + 6;
+        self.button(w, x + 8, y, "←", "Back", DO_BACK);
+        self.button(w, x + 40, y, "→", "Forward", DO_FORWARD);
+        self.button(w, x + 72, y, "↻", "Reload", DO_RELOAD);
+        self.button(w, x + wide - 72, y, if self.wide { "›" } else { "‹" }, if self.wide { "Make it smaller" } else { "Make it bigger" }, DO_WIDE);
+        self.button(w, x + wide - 38, y, "×", "Close the browser", DO_CLOSE);
+        field := rect(x + 110, y, (wide - 190).max(60), 28);
+        self.hits.push((field, DO_TYPE));
+        w.describe(.Button, "Address or search", &self.url, self.typing, field.x, field.y, field.w, field.h);
+        w.card(field, 9.0, 3.0, 1.0, 0x05080c, 0.7, 0x05080c, 0.7, if self.typing { 0xff9f43 } else { 0xffffff }, if self.typing { 0.8 } else { 0.10 });
+        text := if self.typing { self.typed.to_string() } else if self.title.len() > 0 { self.title.to_string() } else { self.url.to_string() };
+        shown := if text.len() == 0 { "Type an address or a search".to_string() } else { ui_window::ellipsis(w, &text, field.w - 30, 13.0, 440.0) };
+        w.label(field.x + 12, y + 19, field.w - 20, &shown, if text.len() == 0 { DIM } else { WHITE }, 13.0, 440.0);
+        if self.typing {
+            tw: i64 = if text.len() == 0 { 0 } else { w.label_width(&shown, 13.0, 440.0) ?? 0 };
+            w.fill(rect(field.x + 13 + tw, y + 6, 2, 16), 0xff9f43);
+        }
+        w.set_text_alpha(1.0);
+        s := w.scale;
+        w.tell("BorgWebX", ((x + 4).f64() * s).round().i64().u64());
+        w.tell("BorgWebY", ((self.area.y + BAR).f64() * s).round().i64().u64());
+        w.tell("BorgWebW", ((wide - 8).f64() * s).round().i64().u64());
+        w.tell("BorgWebH", ((self.area.h - BAR - 5).f64() * s).round().i64().u64());
+    }
+}

@@ -1,0 +1,207 @@
+module borg_browser;
+use borg_paths;
+use env;
+use fs;
+use host;
+
+// The browser inside Borg: a window of its own with Microsoft's web engine (WebView2, part of Windows) in it.
+// It lies on the hole ui_browser.grl keeps free in the Borg window, belongs to that window, and is told where and what
+// through its properties. Started with the number of the Borg window; it leaves when that window is gone.
+// The engine speaks COM: every object starts with a list of function addresses, and it calls back into objects made here.
+extern "C" lib "kernel32" fn LoadLibraryA(name: CStr) -> u64;
+extern "C" lib "kernel32" fn GetProcAddress(lib_: u64, name: CStr) -> u64;
+extern "C" lib "kernel32" fn VirtualAlloc(at: u64, n: u64, kind: u32, protect: u32) -> u64;
+extern "C" lib "kernel32" as "EncodePointer" fn encode3(f: extern "C" fn(u64, u64, u64) -> i64) -> u64;
+extern "C" lib "kernel32" fn DecodePointer(p: u64) -> u64;
+// The same address back, but as something Grail lets me call.
+extern "C" lib "kernel32" fn EncodeSystemPointer(p: u64) -> u64;
+extern "C" lib "kernel32" fn DecodeSystemPointer(p: u64) -> CMutPtr;
+extern "C" lib "ole32" fn CoInitializeEx(reserved: u64, kind: u32) -> i32;
+extern "C" lib "user32" fn CreateWindowExA(ex: u32, class: CStr, title: CStr, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, app: u64, data: u64) -> u64;
+extern "C" lib "user32" fn PeekMessageA(msg: CMutPtr, hwnd: u64, first: u32, last: u32, remove: u32) -> i32;
+extern "C" lib "user32" fn TranslateMessage(msg: CPtr) -> i32;
+extern "C" lib "user32" fn DispatchMessageA(msg: CPtr) -> u64;
+extern "C" lib "user32" fn MsgWaitForMultipleObjects(n: u32, handles: u64, all: i32, ms: u32, mask: u32) -> u32;
+extern "C" lib "user32" fn GetPropA(hwnd: u64, name: CStr) -> u64;
+extern "C" lib "user32" fn SetPropA(hwnd: u64, name: CStr, value: u64) -> i32;
+extern "C" lib "user32" fn IsWindow(hwnd: u64) -> i32;
+extern "C" lib "user32" fn IsIconic(hwnd: u64) -> i32;
+extern "C" lib "user32" fn IsWindowVisible(hwnd: u64) -> i32;
+extern "C" lib "user32" fn ShowWindow(hwnd: u64, cmd: i32) -> i32;
+extern "C" lib "user32" fn SetWindowPos(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
+extern "C" lib "user32" fn ClientToScreen(hwnd: u64, point: CMutPtr) -> i32;
+extern "C" lib "dwmapi" fn DwmSetWindowAttribute(hwnd: u64, what: u32, v: CPtr, n: u32) -> i32;
+extern "C" lib "ole32" fn CoTaskMemFree(p: u64);
+extern "C" lib "kernel32" fn MultiByteToWideChar(page: u32, flags: u32, from: CPtr, n: i32, to: u64, room: i32) -> i32;
+extern "C" lib "kernel32" fn WideCharToMultiByte(page: u32, flags: u32, from: u64, n: i32, to: CMutPtr, room: i32, a: u64, b: u64) -> i32;
+extern "C" lib "user32" fn SetProcessDpiAwarenessContext(kind: u64) -> i32;
+
+fn peek(at: u64) -> u64 { unsafe { from_exposed<u64>(at).read() } }
+fn poke(at: u64, v: u64) { unsafe { from_exposed<u64>(at).write(v); } }
+
+fn code(at: u64) -> CMutPtr { unsafe { DecodeSystemPointer(EncodeSystemPointer(at)) } }
+
+// Calls function `n` of a COM object.
+fn com1(o: u64, n: u64) -> i64 { unsafe { code(peek(peek(o) + n * 8)).as_cfn<extern "C" fn(u64) -> i64>()(o) } }
+fn com2(o: u64, n: u64, a: u64) -> i64 { unsafe { code(peek(peek(o) + n * 8)).as_cfn<extern "C" fn(u64, u64) -> i64>()(o, a) } }
+fn com3(o: u64, n: u64, a: u64, b: u64) -> i64 { unsafe { code(peek(peek(o) + n * 8)).as_cfn<extern "C" fn(u64, u64, u64) -> i64>()(o, a, b) } }
+
+// What the engine calls. An object here is four words: function list, the last thing it was given, how often it was called, result.
+extern "C" fn ask(me: u64, what: u64, out: u64) -> i64 { poke(out, me); 0 }
+extern "C" fn count(me: u64, a: u64, b: u64) -> i64 { 1 }
+extern "C" fn told(me: u64, first: u64, thing: u64) -> i64 {
+    if thing != 0 { _ := com1(thing, 1); }
+    poke(me + 8, thing);
+    poke(me + 24, first);
+    poke(me + 16, peek(me + 16) + 1);
+    0
+}
+
+fn listener() -> u64 {
+    unsafe {
+        at := VirtualAlloc(0, 4096, 0x3000, 4);
+        poke(at, at + 64);
+        poke(at + 64, DecodePointer(encode3(ask)));
+        poke(at + 72, DecodePointer(encode3(count)));
+        poke(at + 80, DecodePointer(encode3(count)));
+        poke(at + 88, DecodePointer(encode3(told)));
+        at
+    }
+}
+
+// A page wants a window of its own (target=_blank): it stays in this one. Must be said before the callback ends.
+extern "C" fn popup(me: u64, page: u64, wish: u64) -> i64 {
+    _ := com2(wish, 3, me + 40);
+    _ := com2(wish, 6, 1);
+    _ := com2(page, 5, peek(me + 40));
+    unsafe { CoTaskMemFree(peek(me + 40)); }
+    0
+}
+
+// The words of the page, asked for by Borg ("look at this page"): they go into a file only then.
+extern "C" fn words(me: u64, hr: u64, text: u64) -> i64 {
+    fs::write(&file(b"browser_page.txt"), &narrow(text)).ignore();
+    0
+}
+
+fn with(at: u64, f: extern "C" fn(u64, u64, u64) -> i64) -> u64 { poke(at + 88, unsafe { DecodePointer(encode3(f)) }); at }
+
+fn file(name: &[u8]) -> []u8 { fs::join(&fs::join(&borg_paths::home(), b"Borg/context").bytes, name).bytes }
+
+// Text as Windows wants it, two bytes per letter, and back.
+fn wide(text: &[u8]) -> u64 {
+    at := unsafe { VirtualAlloc(0, text.len() * 2 + 16, 0x3000, 4) };
+    if text.len() > 0 { unsafe { _ := MultiByteToWideChar(65001, 0, text.cptr(), text.len().i32(), at, text.len().i32() + 1); } }
+    at
+}
+fn narrow(at: u64) -> []u8 {
+    if at == 0 { return []u8(); }
+    n := unsafe { WideCharToMultiByte(65001, 0, at, -1, CMutPtr::null(), 0, 0, 0) };
+    mut out := []u8[0; n.max(1).u64()];
+    unsafe { _ := WideCharToMultiByte(65001, 0, at, -1, out.cptr_mut(), n, 0, 0); }
+    _ := out.pop();
+    out
+}
+
+// Opens the address the Borg window wrote down.
+fn go(page: u64) {
+    a := fs::read(&file(b"browser_go.txt")) ?? b"https://duckduckgo.com".to_vec();
+    _ := com2(page, 5, wide(a.trim()));
+}
+
+fn told_by(hwnd: u64, name: &str) -> u64 { unsafe { GetPropA(hwnd, name.cstr()) } }
+
+fn pump(ms: u32) {
+    mut msg := []u8[0; 64];
+    unsafe {
+        _ := MsgWaitForMultipleObjects(0, 0, 0, ms, 0x1FF);
+        while PeekMessageA(msg.cptr_mut(), 0, 0, 0, 1) != 0 { _ := TranslateMessage(msg.cptr()); _ := DispatchMessageA(msg.cptr()); }
+    }
+}
+
+fn main() -> u64 {
+    args := env::args();
+    if args.len() < 2 { println("borg-browser <number of the Borg window>"); return 2; }
+    mut home: u64 = 0;
+    for c in args[1].bytes() { if c >= 48 && c <= 57 { home = home * 10 + (c - 48).u64(); } }
+    unsafe { _ := SetProcessDpiAwarenessContext(u64::MAX - 3); _ := CoInitializeEx(0, 2); }
+    if unsafe { IsWindow(home) } == 0 { return 2; }
+    hwnd := unsafe { CreateWindowExA(0x80, "Static\0".cstr(), "Borg browser\0".cstr(), 0x82000000, 0, 0, 800, 600, home, 0, 0, 0) };
+    unsafe { round := []u8[2, 0, 0, 0]; _ := DwmSetWindowAttribute(hwnd, 33, round.cptr(), 4); _ := SetPropA(home, "BorgWebAlive\0".cstr(), hwnd); }
+    engine := unsafe { LoadLibraryA("WebView2Loader.dll\0".cstr()) };
+    door := if engine == 0 { 0 } else { unsafe { GetProcAddress(engine, "CreateCoreWebView2EnvironmentWithOptions\0".cstr()) } };
+    if door == 0 { println("WebView2Loader.dll is missing"); return 1; }
+    data := fs::join(&borg_paths::home(), b"AppData/Local/Borg/webview").bytes;
+    heard := listener();
+    r := unsafe { code(door).as_cfn<extern "C" fn(u64, u64, u64, u64) -> i64>()(0, wide(&data), 0, heard) };
+    t0 := host::now_ms();
+    while peek(heard + 16) == 0 && host::now_ms() - t0 < 15000 { pump(20); }
+    place := peek(heard + 8);
+    if place == 0 { println(f"no engine {r}"); return 1; }
+    ready := listener();
+    _ := com3(place, 3, hwnd, ready);
+    while peek(ready + 16) == 0 && host::now_ms() - t0 < 25000 { pump(20); }
+    view := peek(ready + 8);
+    if view == 0 { println("no view"); return 1; }
+    room := unsafe { VirtualAlloc(0, 4096, 0x3000, 4) };
+    _ := com2(view, 25, room + 32);
+    page := peek(room + 32);
+    _ := com3(page, 44, with(listener(), popup), room + 40);
+    reader := with(listener(), words);
+    mut asked := told_by(home, "BorgWebDo\0");
+    mut read := told_by(home, "BorgWebRead\0");
+
+    go(page);
+    mut was := []i64[0; 4];
+    mut shown := false;
+    mut now_text := []u8();
+    mut looked: u64 = 0;
+    while unsafe { IsWindow(home) } != 0 {
+        pump(if shown { 8 } else { 60 });
+        next := told_by(home, "BorgWebDo\0");
+        if next != asked {
+            asked = next;
+            what := next % 16;
+            if what == 1 { _ := com1(page, 40); }
+            else if what == 2 { _ := com1(page, 41); }
+            else if what == 3 { _ := com1(page, 31); }
+            else if what == 4 { go(page); }
+        }
+        want := told_by(home, "BorgWebRead\0");
+        if want != read { read = want; _ := com3(page, 29, wide(b"document.title + ' | ' + location.href + ' | ' + document.body.innerText.slice(0, 30000)"), reader); }
+        up := told_by(home, "BorgWebOn\0") != 0 && unsafe { IsWindowVisible(home) != 0 && IsIconic(home) == 0 };
+        if up {
+            mut p := []u8[0; 8];
+            unsafe { _ := ClientToScreen(home, p.cptr_mut()); }
+            mut px: i64 = 0;
+            mut py: i64 = 0;
+            for i in 4 { px = px | (p[i].i64() << (8 * i)); py = py | (p[4 + i].i64() << (8 * i)); }
+            if px >= 0x80000000 { px -= 0x100000000; }
+            if py >= 0x80000000 { py -= 0x100000000; }
+            at := [px + told_by(home, "BorgWebX\0").i64(), py + told_by(home, "BorgWebY\0").i64(), told_by(home, "BorgWebW\0").i64(), told_by(home, "BorgWebH\0").i64()];
+            if at[..] != was[..] && at[2] > 20 && at[3] > 20 {
+                unsafe { _ := SetWindowPos(hwnd, 0, at[0].i32(), at[1].i32(), at[2].i32(), at[3].i32(), 0x14); }
+                if at[2] != was[2] || at[3] != was[3] {
+                    poke(room, 0);
+                    poke(room + 8, (at[3].u64() << 32) | at[2].u64());
+                    _ := com2(view, 6, room);
+                }
+                _ := com1(view, 23);
+                was = at.to_vec();
+            }
+        }
+        if up != shown { shown = up; unsafe { _ := ShowWindow(hwnd, if up { 4 } else { 0 }); } _ := com2(view, 4, if up { 1 } else { 0 }); }
+        now := host::now_ms();
+        if shown && now - looked > 300 {
+            looked = now;
+            _ := com2(page, 4, room + 48);
+            _ := com2(page, 48, room + 56);
+            mut text := narrow(peek(room + 48));
+            text.push(10);
+            for c in narrow(peek(room + 56)) { text.push(c); }
+            unsafe { CoTaskMemFree(peek(room + 48)); CoTaskMemFree(peek(room + 56)); }
+            if text[..] != now_text[..] { fs::write(&file(b"browser_now.txt"), &text).ignore(); now_text = text; }
+        }
+    }
+    0
+}
