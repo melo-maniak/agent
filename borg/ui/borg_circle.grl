@@ -34,6 +34,8 @@ extern "C" lib "user32" fn SetWindowCompositionAttribute(hwnd: u64, data: CPtr) 
 extern "C" lib "user32" fn GetLayeredWindowAttributes(hwnd: u64, key: u64, alpha: CMutPtr, flags: u64) -> i32;
 extern "C" lib "user32" fn SetWindowPos(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
 extern "C" lib "user32" fn GetWindow(hwnd: u64, which: u32) -> u64;
+extern "C" lib "user32" fn SetLayeredWindowAttributes(hwnd: u64, key: u32, alpha: u8, flags: u32) -> i32;
+extern "C" lib "user32" fn ShowWindowAsync(hwnd: u64, cmd: i32) -> i32;
 extern "C" lib "user32" fn IsWindowVisible(hwnd: u64) -> i32;
 extern "C" lib "user32" fn IsIconic(hwnd: u64) -> i32;
 
@@ -250,7 +252,7 @@ fn post() -> Post? {
     unsafe {
         while PeekMessageA(msg.cptr_mut(), 0, 0, 0, 1) != 0 {
             kind := get(&msg, 8, 4);
-            if kind >= 0x8001 && kind <= 0x8009 { return Some(Post { kind, wp: get(&msg, 16, 8), lp: get(&msg, 24, 8) }); }
+            if kind >= 0x8001 && kind <= 0x800A { return Some(Post { kind, wp: get(&msg, 16, 8), lp: get(&msg, 24, 8) }); }
             _ := DispatchMessageA(msg.cptr());
         }
     }
@@ -430,6 +432,15 @@ fn frost() {
 // Dots that fly between the circle and the outline of the window. 0x8003 radius, 0x8004 centre of the circle,
 // 0x8006 corner and 0x8007 size of the window (y << 32 | x), then 0x8001: 1 circle -> outline, 2 outline -> circle,
 // 3 the outline bursts, 4 dust forms the outline, 5 stop.
+// How solid the Borg window is while the particles fly (was glass_ui.WindFx._tick): from 0 to 1, `back` = turned round half way.
+fn glass_at(kind: u64, back: bool, from: f64, t: f64) -> f64 {
+    closing := kind == 2;
+    aim := if closing { 1.0 - smooth(t / 0.28) } else if kind == 4 { smooth((t - 0.82) / 0.3) } else if back { smooth((t - 0.62) / 0.3) } else { smooth((t - 0.92) / 0.33) };
+    start := if closing { 1.0 } else { 0.0 };
+    (aim + (from - start) * (1.0 - smooth(t / 0.25))).max(0.0).min(1.0)
+}
+fn glass(hwnd: u64, a: f64) { unsafe { _ := SetLayeredWindowAttributes(hwnd, 0, (160.0 * a).i64().u8(), 2); } }
+
 fn wind() {
     sw := unsafe { GetSystemMetrics(0) }.i64();
     sh := unsafe { GetSystemMetrics(1) }.i64();
@@ -454,6 +465,13 @@ fn wind() {
     mut quiet := 0.0;
     mut last := host::now_ms();
     white := ink(226.0, 232.0, 242.0);
+    mut next: u64 = 0;                   // the Borg window that fades with the coming flight, and whether it is minimised then
+    mut next_away := false;
+    mut pane: u64 = 0;                   // the same for the flight that is on
+    mut away := false;
+    mut back := false;
+    mut solid := 1.0;
+    mut from := 0.0;
     while quiet < 12.0 {
         while true {
             Some(m) := post() else { break; };
@@ -464,10 +482,14 @@ fn wind() {
             else if m.kind == 0x8004 { mx = lx; my = ly; }
             else if m.kind == 0x8006 { box[0] = lx; box[1] = ly; }
             else if m.kind == 0x8007 { box[2] = lx; box[3] = ly; }
-            else if m.kind == 0x8005 { return; }
+            else if m.kind == 0x800A { next = m.wp; next_away = lx == 2.0; }
+            else if m.kind == 0x8005 { if kind != 0 && pane != 0 { glass(pane, 1.0); } return; }
             else if m.kind == 0x8001 {
-                if m.wp == 5 { kind = 0; unsafe { _ := ShowWindow(c.hwnd, 0); } continue; }
+                if m.wp == 5 { if kind != 0 && pane != 0 { glass(pane, 1.0); } pane = 0; kind = 0; unsafe { _ := ShowWindow(c.hwnd, 0); } continue; }
                 fresh := kind == 0;
+                back = !fresh && pane == next;
+                from = if back { solid } else if m.wp == 2 { 1.0 } else { 0.0 };
+                pane = next; away = next_away; next = 0; next_away = false;
                 kind = m.wp;
                 before = if fresh { 0.0 } else { light };
                 for i in DOTS {
@@ -509,7 +531,12 @@ fn wind() {
         if kind == 0 { rest(1000); last = host::now_ms(); continue; }
         t := (now - begun).f64() / 1000.0;
         light = before.max(smooth(t / 0.12)) * (1.0 - (if kind == 3 { smooth((t - 0.3) / 0.75) } else { smooth((t - 0.98) / 0.3) }));
-        if t > 1.3 { kind = 0; unsafe { _ := ShowWindow(c.hwnd, 0); } continue; }
+        if pane != 0 {
+            solid = glass_at(kind, back, from, t);
+            glass(pane, solid);
+            if away && t >= 0.3 { away = false; unsafe { _ := ShowWindowAsync(pane, 6); } }
+        }
+        if t > 1.3 { if pane != 0 { glass(pane, 1.0); pane = 0; } kind = 0; unsafe { _ := ShowWindow(c.hwnd, 0); } continue; }
         c.wipe();
         swirl := (TAU / 2.0 * (t / 1.1).min(1.0)).sin() * 34.0;
         for i in DOTS {
