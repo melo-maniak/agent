@@ -2062,7 +2062,7 @@ impl Link {
     }
 }
 
-struct Job { what: string, kid: Kid, a: string = "".to_string(), b: string = "".to_string(), text: string = "".to_string(), t0: u64 = 0 }
+struct Job { what: string, kid: Kid, id: string = "".to_string(), a: string = "".to_string(), b: string = "".to_string(), text: string = "".to_string(), t0: u64 = 0 }
 
 // Sentences out of an answer that is still being written: the first piece after a comma or five words, then sentence by sentence.
 struct Stream { buf: string = "".to_string(), inside: bool = false, pend: string = "".to_string(), first: bool = true }
@@ -2216,7 +2216,7 @@ struct Core {
     // the chat
     watch: Kid, watched: string = "".to_string(), working: bool = false, sid: string = "".to_string(), topic: string = "".to_string(), turns: i64 = 0,
     jobs: []Job = [], stream: Stream = Stream { .. }, asked: string = "".to_string(), t_start: u64 = 0, last_dur: u64 = 0, last_event: u64 = 0, last_step: string = "".to_string(), told_quiet: f64 = 0.0, first_word: u64 = 0,
-    extra: [](string, string, u64) = [], extra_at: u64 = 0, sent: bool = false, waiting: []string = [], parked: bool = false, fresh_note: string = "".to_string(), last_q: string = "".to_string(), last_says: []string = [], want_answer: bool = false, may_clear: bool = false,
+    extra: [](string, string, u64, string) = [], extra_at: u64 = 0, sent: bool = false, waiting: []string = [], parked: bool = false, fresh_note: string = "".to_string(), last_q: string = "".to_string(), last_says: []string = [], want_answer: bool = false, may_clear: bool = false,
     ex_user: string = "".to_string(), ex_reply: string = "".to_string(), back_sid: string = "".to_string(), back_topic: string = "".to_string(), to_topic: string = "".to_string(), then: string = "".to_string(),
     // the window and the circle
     circle: Link, edge: Link, frost: Link, wind: Link, win: u64 = 0, stage: string = "".to_string(), hiding: bool = false, flying: bool = false, expect: u64 = 0, looked: u64 = 0, first: bool = true, shut: i64 = -1, show_at: u64 = 0, reopen: u64 = 0,
@@ -2554,7 +2554,7 @@ impl Core {
             return;
         }
         if self.busy {      // straight into the running answer
-            self.extra.push((t.to_string(), rest.to_string(), 0u64));
+            self.extra.push((t.to_string(), rest.to_string(), 0u64, fresh_id()));
             self.set("thinking");
             return;
         }
@@ -2584,10 +2584,10 @@ impl Core {
     fn add_words(&mut self) {
         if self.extra.len() == 0 || !self.sent || host::now_ms() < self.extra_at { return; }
         for j in &self.jobs { if j.what == "steer" { return; } }
-        (said, rest, n) := self.extra.remove(0);
+        (said, rest, n, id) := self.extra.remove(0);      // the same id every time: the engine may have taken it without saying so (he came in three times, 12-25)
         if !self.busy || n >= 12 { self.log("steer failed, held"); self.waiting.push(said); if !self.busy { self.free(); } return; }
         f := self.paper(&f"[{self.now_tag()}. Voice (Borg mode), said while you are working: answer it in your next update, then carry on. Follow BORG_VOICE.md: speak inside <say>...</say>.]\n{rest}");
-        self.jobs.push(Job { what: "steer".to_string(), kid: launch(f"\"{self.exe()}\" steer {self.sid} {fresh_id()} \"{f}\"", 0), a: said, b: f, text: rest, t0: n, .. });
+        self.jobs.push(Job { what: "steer".to_string(), kid: launch(f"\"{self.exe()}\" steer {self.sid} {id} \"{f}\"", 0), a: said, b: f, text: rest, t0: n, id, .. });
     }
     fn question(&mut self, rest: &str) {
         if !rest.starts_with("Retry: ") { self.last_q = rest.to_string(); }
@@ -2737,7 +2737,7 @@ impl Core {
             self.now_chat(&sid, &t, 0);
             if then == "switch and ask" { q := parsed(self.words.heard(&self.asked).bytes()) ?? return; self.question(&text(&q, "rest")); } else { self.free(); }
         } else if j.what == "hear" { n := number(&(parsed(f"{{\"n\": {j.b}}}".bytes()) ?? json::Value::Null), "n", 0.0).u64(); if why.len() > 0 { self.note(&f"I couldn't understand the recording: {why}"); } self.heard(&j.text, n); }
-        else if j.what == "steer" { if end == "sent" { self.log("said while working -> into the same chat"); } else { self.extra.push((j.a, j.text, j.t0 + 1)); self.extra_at = host::now_ms() + 1000; } }
+        else if j.what == "steer" { if end == "sent" { self.log("said while working -> into the same chat"); } else { self.extra.push((j.a, j.text, j.t0 + 1, j.id)); self.extra_at = host::now_ms() + 1000; } }
         else if j.what == "french" { self.mouth.say(&f"{{\"do\": \"got\", \"seq\": {j.a}, \"file\": \"{if fs::exists(j.b.bytes()) { escaped(&j.b) } else { "".to_string() }}\"}}"); self.trash.push((host::now_ms() + 5000, j.b)); }
         else if j.what == "account" { n := if j.a == "default" { "1" } else { "2" }; fs::remove_file(&file("context/accounts.json")).ignore(); say := f"Switched to Cyberchrome {n}."; self.note(&say); self.speak(&say); self.set("ready"); }
         else if j.what == "guard" {
